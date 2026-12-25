@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsBoolean } from 'class-validator';
+import { IsOptional, IsString, Length, MaxLength } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 export class CreateWhiteboardDto {
@@ -13,15 +13,12 @@ export class CreateWhiteboardDto {
 
   @ApiProperty({ example: 'Brainstorming Board' })
   @IsString()
+  @Length(1, 200)
   title: string;
 
   @ApiProperty({ required: false })
   @IsOptional()
   @IsString()
+  @MaxLength(2000)
   description?: string;
-
-  @ApiProperty({ required: false })
-  @IsOptional()
-  @IsBoolean()
-  isTemplate?: boolean;
 }
