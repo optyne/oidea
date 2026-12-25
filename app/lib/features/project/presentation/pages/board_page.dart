@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/network/api_client.dart';
+import '../../../../shared/widgets/common_widgets.dart';
 import '../../providers/project_provider.dart';
 import '../../../../core/theme/app_theme.dart';
 
@@ -998,17 +999,10 @@ class TaskCard extends StatelessWidget {
                             const SizedBox(width: OideaSpace.space15),
                           ],
                           if (assignee != null)
-                            CircleAvatar(
+                            UserAvatar(
                               radius: 10,
-                              backgroundImage: (assignee['avatarUrl'] as String?) != null
-                                  ? NetworkImage(assignee['avatarUrl'] as String)
-                                  : null,
-                              child: (assignee['avatarUrl'] as String?) == null
-                                  ? Text(
-                                      (assignee['displayName'] as String? ?? '?').characters.first,
-                                      style: const TextStyle(fontSize: OideaFontSize.size10),
-                                    )
-                                  : null,
+                              name: assignee['displayName'] as String? ?? '?',
+                              avatarUrl: assignee['avatarUrl'] as String?,
                             ),
                         ],
                       ),
