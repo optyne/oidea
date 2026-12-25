@@ -9,6 +9,7 @@ import { PrismaService } from '../common/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { CompanyService } from '../company/company.service';
 import { LOCKED_TX_OPTIONS, lockUser } from '../common/identity-lock';
+import { RealtimeService } from '../realtime/realtime.service';
 
 const VALID_ROLES = ['admin', 'hr', 'finance', 'member'] as const;
 const DEFAULT_EXPIRY_DAYS = 7;
@@ -19,6 +20,7 @@ export class InvitesService {
     private prisma: PrismaService,
     private audit: AuditService,
     private company: CompanyService,
+    private realtime: RealtimeService,
   ) {}
 
   // ─────────────────── 管理端：建 / 列 / 撤 ───────────────────
@@ -187,6 +189,8 @@ export class InvitesService {
         },
       });
     }, LOCKED_TX_OPTIONS);
+    // 還開著的連線馬上進這個工作空間的房間，不用等重連或列頻道（規格 §5.3）
+    await this.realtime.sync([userId]);
 
     await this.audit.record({
       actorId: userId,

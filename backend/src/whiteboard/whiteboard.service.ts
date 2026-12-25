@@ -1,5 +1,9 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
+import { MessagePresenter, messageSelect } from '../messages/message-presenter';
+import { MessageDto } from '../messages/message.types';
+import { RealtimeService } from '../realtime/realtime.service';
 import { UrlSigner } from '../storage/url-signer';
 import { CreateWhiteboardDto } from './dto/create-whiteboard.dto';
 import { UpdateWhiteboardDto } from './dto/update-whiteboard.dto';
@@ -22,6 +26,9 @@ export class WhiteboardService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly signer: UrlSigner,
+    private readonly messages: MessagePresenter,
+    // 只載入白板模組的地方（白板自己的測試）沒有聊天的即時服務；正式環境一定有
+    @Optional() @Inject(RealtimeService) private readonly realtime: RealtimeService | null,
   ) {}
 
   /** 白板存在、沒被刪、而且這個人是工作空間成員。HTTP 與 socket 都用這一個檢查。 */
@@ -46,6 +53,14 @@ export class WhiteboardService {
   /** 建立白板，連同第一頁，打開就能畫。 */
   async create(userId: string, dto: CreateWhiteboardDto) {
     await this.assertMember(userId, dto.workspaceId);
+    if (dto.projectId) {
+      // 不存在、已刪除、在別的工作空間，回的都是同一個錯
+      const project = await this.prisma.project.findFirst({
+        where: { id: dto.projectId, workspaceId: dto.workspaceId, deletedAt: null },
+        select: { id: true },
+      });
+      if (!project) throw new BadRequestException('專案不存在或不屬於此工作空間');
+    }
     const board = await this.prisma.whiteboard.create({
       data: {
         workspaceId: dto.workspaceId,
@@ -87,16 +102,56 @@ export class WhiteboardService {
 
   async update(userId: string, id: string, dto: UpdateWhiteboardDto) {
     await this.assertAccess(userId, id);
-    return this.prisma.whiteboard.update({
-      where: { id },
-      data: { title: dto.title, description: dto.description },
-      select: BOARD_FIELDS,
+    const { board, cards } = await this.prisma.$transaction(async (tx) => {
+      const board = await tx.whiteboard.update({
+        where: { id },
+        data: { title: dto.title, description: dto.description },
+        select: BOARD_FIELDS,
+      });
+      return { board, cards: await this.refreshCards(tx, id, { title: board.title }) };
     });
+    this.announceCards(cards);
+    return board;
   }
 
   async delete(userId: string, id: string) {
     await this.assertAccess(userId, id);
-    await this.prisma.whiteboard.update({ where: { id }, data: { deletedAt: new Date() } });
+    const cards = await this.prisma.$transaction(async (tx) => {
+      await tx.whiteboard.update({ where: { id }, data: { deletedAt: new Date() } });
+      return this.refreshCards(tx, id, { deleted: true });
+    });
+    this.announceCards(cards);
     return { id };
+  }
+
+  /**
+   * 聊天裡分享這個白板的卡片（`type = 'whiteboard'` 的訊息）把標題存在 metadata 裡；
+   * 白板改名或刪除時把卡片一起改掉，回傳改到的訊息，commit 之後再廣播。
+   */
+  private async refreshCards(
+    tx: Prisma.TransactionClient,
+    whiteboardId: string,
+    change: { title: string } | { deleted: true },
+  ): Promise<MessageDto[]> {
+    const cards = await tx.message.findMany({
+      where: { type: 'whiteboard', deletedAt: null, metadata: { path: ['whiteboardId'], equals: whiteboardId } },
+      select: { id: true, metadata: true },
+    });
+    const changed: MessageDto[] = [];
+    for (const card of cards) {
+      const current = card.metadata as Prisma.JsonObject;
+      if (Object.entries(change).every(([key, value]) => current[key] === value)) continue;
+      const row = await tx.message.update({
+        where: { id: card.id },
+        data: { metadata: { ...current, ...change } },
+        select: messageSelect,
+      });
+      changed.push(this.messages.toDto(row));
+    }
+    return changed;
+  }
+
+  private announceCards(cards: MessageDto[]): void {
+    for (const card of cards) this.realtime?.toChannel(card.channelId, 'messageUpdated', card);
   }
 }

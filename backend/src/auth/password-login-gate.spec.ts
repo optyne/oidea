@@ -108,7 +108,7 @@ describe('帳密登入開關與緊急登入（HTTP）', () => {
     it('GET /auth/config → { sso: false, passwordLogin: false, breakGlass: false, endSessionUrl: null }', async () => {
       const res = await fetch(`${base}/auth/config`);
       expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ sso: false, passwordLogin: false, breakGlass: false, endSessionUrl: null });
+      expect(await res.json()).toEqual({ sso: false, passwordLogin: false, breakGlass: false, endSessionUrl: null, maxUploadBytes: 52428800 });
     });
   });
 
@@ -191,7 +191,7 @@ describe('帳密登入開關與緊急登入（HTTP）', () => {
 
     it('GET /auth/config：passwordLogin 仍是 false；breakGlass=true（review S5：只透露「緊急登入開著」，不透露名單）', async () => {
       const body = await (await fetch(`${base}/auth/config`)).json();
-      expect(body).toEqual({ sso: false, passwordLogin: false, breakGlass: true, endSessionUrl: null });
+      expect(body).toEqual({ sso: false, passwordLogin: false, breakGlass: true, endSessionUrl: null, maxUploadBytes: 52428800 });
       expect(JSON.stringify(body)).not.toMatch(/owner|member|co@/i);
     });
   });
@@ -232,11 +232,28 @@ describe('帳密登入開關與緊急登入（HTTP）', () => {
       );
     });
 
-    it('GET /auth/config → { sso: true, passwordLogin: true, breakGlass: false, endSessionUrl }，只有這四個欄位、不含設定值', async () => {
+    it('GET /auth/config → { sso: true, passwordLogin: true, breakGlass: false, endSessionUrl }，只有這五個欄位、不含設定值', async () => {
       const body = await (await fetch(`${base}/auth/config`)).json();
       // 這個測試沒有 OidcClient（拿不到 discovery）→ endSessionUrl 是 null
-      expect(body).toEqual({ sso: true, passwordLogin: true, breakGlass: false, endSessionUrl: null });
+      expect(body).toEqual({ sso: true, passwordLogin: true, breakGlass: false, endSessionUrl: null, maxUploadBytes: 52428800 });
       expect(JSON.stringify(body)).not.toContain('auth.example.com');
+    });
+  });
+
+  describe('單檔上傳上限（App 選檔時先擋）', () => {
+    const limit = async (env: Record<string, string>) => {
+      await start(env);
+      return (await (await fetch(`${base}/auth/config`)).json()).maxUploadBytes;
+    };
+
+    it('GET /auth/config 的 maxUploadBytes 跟著 FILE_MAX_SIZE_MB', async () => {
+      expect(await limit({ FILE_MAX_SIZE_MB: '5' })).toBe(5 * 1024 * 1024);
+    });
+
+    it('沒設或不是正數 → 50 MB，跟上傳時擋的一樣', async () => {
+      expect(await limit({})).toBe(50 * 1024 * 1024);
+      await app?.close();
+      expect(await limit({ FILE_MAX_SIZE_MB: 'abc' })).toBe(50 * 1024 * 1024);
     });
   });
 });

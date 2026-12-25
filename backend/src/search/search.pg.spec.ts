@@ -189,6 +189,13 @@ describePg('全域搜尋', (prisma) => {
     expect(await titles(u.amy, '1')).toHaveLength(1);
   });
 
+  it('沒帶 workspaceId（或帶成陣列）：400，不是 500', async () => {
+    for (const query of [`q=${tag}`, `workspaceId=&q=${tag}`, `workspaceId[]=${ws}&q=${tag}`]) {
+      const res = await app.call(u.amy, 'GET', `/search?${query}`);
+      expect([query, res.status, res.body.message]).toEqual([query, 400, '請指定 workspaceId']);
+    }
+  });
+
   it('limit 亂寫時用預設值，不會變成 500', async () => {
     for (const limit of ['abc', '', '-3', '0', '99999']) {
       expect((await app.call(u.amy, 'GET', `/search?workspaceId=${ws}&q=${tag}&limit=${limit}`)).status).toBe(200);

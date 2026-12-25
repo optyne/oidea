@@ -30,7 +30,11 @@ export interface UserEvents {
   channelAdded: ChannelSummary;
   channelRemoved: ChannelRemoved;
   channelRead: ReadState;
+  /** 被移出工作空間或離職：這個工作空間的東西都不能再看，畫面要整個收掉。 */
+  workspaceRemoved: { workspaceId: string };
   notification: { notification: Notification; unreadCount: number };
+  /** 通知不是因為新通知而變動（別的分頁標成已讀、訊息刪除連帶刪掉通知）：鈴鐺數字照這個改。 */
+  notificationsChanged: { unreadCount: number };
 }
 
 export interface ChannelRemoved {

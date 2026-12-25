@@ -86,6 +86,65 @@ describePg('工作空間成員與聊天（真的 HTTP、socket 與 Postgres）',
     expect((await channelsOf(users.bob, workspaceId)).map((c) => c.id)).toContain(secret.id);
   });
 
+  it('移出工作空間：本人的每個分頁收到 workspaceRemoved，而且排在頻道的 channelRemoved 之前；其他人不會收到', async () => {
+    const { workspaceId, users } = await seedWorkspace(prisma, ['owner', 'ann', 'bob']);
+    const { workspaceId: other } = await seedWorkspace(prisma, ['x']);
+    await prisma.workspaceMember.create({ data: { workspaceId: other, userId: users.bob, role: 'member' } });
+    const { id } = await chat.ok(users.ann, 'POST /channels', { workspaceId, name: 'team', memberIds: [users.bob] });
+    const [tab1, tab2, ann] = [await chat.connect(users.bob), await chat.connect(users.bob), await chat.connect(users.ann)];
+    await chat.ok(users.owner, `DELETE /workspaces/${workspaceId}/members/${users.bob}`);
+
+    for (const tab of [tab1, tab2]) {
+      expect(await tab.waitFor('workspaceRemoved')).toEqual({ workspaceId });
+      await tab.waitFor('channelRemoved', (e) => e.channelId === id);
+      await tab.settle();
+      expect(tab.of('workspaceRemoved')).toEqual([{ workspaceId }]);
+      const order = tab.received.map((e) => e.event);
+      expect(order.indexOf('workspaceRemoved')).toBeLessThan(order.indexOf('channelRemoved'));
+    }
+    await ann.settle();
+    expect(ann.of('workspaceRemoved')).toEqual([]);
+  });
+
+  it('移出工作空間：留在頻道裡的人馬上看到人數少一個；唯一的管理員被移出，最早加入的人接手並收到通知', async () => {
+    const { workspaceId, users } = await seedWorkspace(prisma, ['owner', 'ann', 'bob', 'cat']);
+    const { id } = await chat.ok(users.ann, 'POST /channels', {
+      workspaceId,
+      name: 'team',
+      type: 'private',
+      memberIds: [users.bob, users.cat],
+    });
+    const at = (ms: number) => new Date(Date.UTC(2026, 0, 1) + ms);
+    for (const [i, userId] of [users.ann, users.bob, users.cat].entries()) {
+      await prisma.channelMember.updateMany({ where: { channelId: id, userId }, data: { joinedAt: at(i) } });
+    }
+    const [bob, cat] = [await chat.connect(users.bob), await chat.connect(users.cat)];
+    await bob.clear();
+    await chat.ok(users.owner, `DELETE /workspaces/${workspaceId}/members/${users.ann}`);
+    expect(await cat.waitFor('channelUpdated', (c) => c.id === id)).toMatchObject({ memberCount: 2 });
+    expect(await bob.waitFor('channelAdded', (c) => c.id === id)).toMatchObject({
+      myRole: 'admin',
+      canManage: true,
+      memberCount: 2,
+    });
+    expect(await chat.ok(users.bob, `PATCH /channels/${id}`, { topic: '換人管' })).toMatchObject({ topic: '換人管' });
+  });
+
+  it('移出工作空間：私人頻道裡只剩他一個人，頻道就刪除，名稱可以再用；公開頻道留著', async () => {
+    const { workspaceId, users } = await seedWorkspace(prisma, ['owner', 'ann', 'bob']);
+    const make = (type: string) => chat.ok(users.ann, 'POST /channels', { workspaceId, name: `solo-${type}`, type });
+    const [secret, open] = [await make('private'), await make('public')];
+    const dm = await chat.ok(users.ann, 'POST /channels/dm', { workspaceId, userIds: [users.bob] });
+    await chat.ok(users.owner, `DELETE /workspaces/${workspaceId}/members/${users.ann}`);
+
+    expect(await prisma.channel.findUnique({ where: { id: secret.id } })).toMatchObject({ deletedAt: expect.any(Date) });
+    await chat.ok(users.bob, 'POST /channels', { workspaceId, name: secret.name, type: 'private' });
+    expect(await chat.ok(users.bob, `GET /channels/${open.id}`)).toMatchObject({ memberCount: 0 });
+    // 私訊不刪，也不會有人變成管理員
+    expect(await prisma.channel.findUnique({ where: { id: dm.id } })).toMatchObject({ deletedAt: null });
+    expect(await prisma.channelMember.count({ where: { channelId: dm.id, role: 'admin' } })).toBe(0);
+  });
+
   it('移出工作空間的同時被拉進頻道：不管誰先，之後都收不到那個頻道的訊息', async () => {
     const { workspaceId, users } = await seedWorkspace(prisma, ['owner', 'ann', 'bob']);
     const { username } = await prisma.user.findUniqueOrThrow({ where: { id: users.bob } });

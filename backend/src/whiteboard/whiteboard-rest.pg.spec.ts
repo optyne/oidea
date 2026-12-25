@@ -75,6 +75,24 @@ describePg('白板接口（真的 Postgres）', (prisma) => {
       });
     });
 
+    it('指定專案時，專案要在同一個工作空間：別的工作空間的、不存在的、已刪除的都是 400，不建立白板', async () => {
+      const other = await seedWorkspace(prisma, ['stranger']);
+      await prisma.workspaceMember.create({ data: { workspaceId: other.workspaceId, userId: ann } });
+      const foreign = await prisma.project.create({ data: { workspaceId: other.workspaceId, name: '別人的專案' } });
+      const deleted = await prisma.project.create({ data: { workspaceId, name: '刪掉的', deletedAt: new Date() } });
+      const mine = await prisma.project.create({ data: { workspaceId, name: '自己的專案' } });
+      const before = await prisma.whiteboard.count({ where: { workspaceId } });
+      for (const projectId of [foreign.id, deleted.id, 'no-such-project']) {
+        const res = await wb.api(ann, 'POST', '/whiteboard', { workspaceId, title: 'x', projectId });
+        expect([projectId, res.status]).toEqual([projectId, 400]);
+      }
+      expect(await prisma.whiteboard.count({ where: { workspaceId } })).toBe(before);
+      expect(await prisma.whiteboard.count({ where: { projectId: foreign.id } })).toBe(0);
+
+      const ok = await wb.api(ann, 'POST', '/whiteboard', { workspaceId, title: '專案白板', projectId: mine.id });
+      expect(ok).toMatchObject({ status: 201, body: { projectId: mine.id } });
+    });
+
     it('同工作空間的任何人都可以改名、刪除；刪除後列表沒有、打不開，資料還留著', async () => {
       const board = await newBoard('舊名字');
       const renamed = await wb.api(bob, 'PUT', `/whiteboard/${board.id}`, { title: '新名字' });

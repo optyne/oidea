@@ -6,6 +6,7 @@ import { WhiteboardAssetsController, WhiteboardThumbnailController } from './whi
 import { WhiteboardAssetsService } from './whiteboard-assets.service';
 import { WhiteboardPagesController } from './whiteboard-pages.controller';
 import { WhiteboardPagesService } from './whiteboard-pages.service';
+import { MessagePresenter } from '../messages/message-presenter';
 import { StorageModule } from '../storage/storage.module';
 
 @Module({
@@ -16,7 +17,8 @@ import { StorageModule } from '../storage/storage.module';
     WhiteboardAssetsController,
     WhiteboardThumbnailController,
   ],
-  providers: [WhiteboardService, WhiteboardPagesService, WhiteboardAssetsService, WhiteboardGateway],
+  // MessagePresenter 只依賴 FilePresenter：白板改名時要重送聊天裡的白板卡片
+  providers: [WhiteboardService, WhiteboardPagesService, WhiteboardAssetsService, WhiteboardGateway, MessagePresenter],
   exports: [WhiteboardService],
 })
 export class WhiteboardModule {}

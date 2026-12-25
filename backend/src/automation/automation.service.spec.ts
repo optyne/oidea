@@ -9,6 +9,8 @@ import { PrismaService } from '../common/prisma.service';
 
 type PrismaMock = {
   workspaceMember: { findUnique: jest.Mock };
+  user: { findFirst: jest.Mock };
+  channel: { findFirst: jest.Mock };
   automationRule: {
     create: jest.Mock;
     findMany: jest.Mock;
@@ -19,6 +21,9 @@ type PrismaMock = {
 
 const buildMock = (): PrismaMock => ({
   workspaceMember: { findUnique: jest.fn() },
+  // 預設：規則的對象（人、頻道）都在這個工作空間裡
+  user: { findFirst: jest.fn().mockResolvedValue({ id: 'u-target' }) },
+  channel: { findFirst: jest.fn().mockResolvedValue({ id: 'c-finance' }) },
   automationRule: {
     create: jest.fn().mockResolvedValue({ id: 'r-1' }),
     findMany: jest.fn(),
@@ -115,6 +120,50 @@ describe('AutomationService (P-15)', () => {
     await expect(service.create(USER_ID, dto)).rejects.toBeInstanceOf(
       BadRequestException,
     );
+  });
+
+  it('MSG-6: notify_user 的對象不是這個工作空間的有效成員 → BadRequest，不建立規則', async () => {
+    asMember();
+    prisma.user.findFirst.mockResolvedValue(null);
+    const dto = { ...baseDto(), action: 'notify_user' as const, actionConfig: { userId: 'u-other-ws' } };
+    await expect(service.create(USER_ID, dto)).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.user.findFirst).toHaveBeenCalledWith({
+      where: {
+        id: 'u-other-ws',
+        disabledAt: null,
+        deletedAt: null,
+        workspaceMembers: { some: { workspaceId: WS_ID } },
+      },
+      select: { id: true },
+    });
+    expect(prisma.automationRule.create).not.toHaveBeenCalled();
+  });
+
+  it('MSG-6: post_to_channel 的頻道不在這個工作空間 → BadRequest，不建立規則', async () => {
+    asMember();
+    prisma.channel.findFirst.mockResolvedValue(null);
+    await expect(service.create(USER_ID, baseDto())).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.channel.findFirst).toHaveBeenCalledWith({
+      where: { id: 'c-finance', workspaceId: WS_ID, deletedAt: null },
+      select: { id: true },
+    });
+    expect(prisma.automationRule.create).not.toHaveBeenCalled();
+  });
+
+  it('MSG-6: update 換對象時也檢查，用的是規則自己的工作空間', async () => {
+    prisma.automationRule.findUnique.mockResolvedValue({
+      id: RULE_ID,
+      workspaceId: WS_ID,
+      createdBy: USER_ID,
+      action: 'notify_user',
+      deletedAt: null,
+    });
+    asMember();
+    prisma.user.findFirst.mockResolvedValue(null);
+    await expect(
+      service.update(USER_ID, RULE_ID, { actionConfig: { userId: 'u-other-ws' } }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.automationRule.update).not.toHaveBeenCalled();
   });
 
   it('TC-P15-006: update 非建立者 → Forbidden', async () => {

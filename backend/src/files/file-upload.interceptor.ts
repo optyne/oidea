@@ -9,13 +9,11 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { apiError } from '../common/api-error';
-
-const DEFAULT_MAX_MB = 50;
+import { maxUploadMb } from '../common/upload-limit';
 
 /** 單檔大小上限（MB）。`FILE_MAX_SIZE_MB` 沒設或不是正數時用 50。 */
 export function maxFileSizeMb(config: ConfigService): number {
-  const mb = Number(config.get('FILE_MAX_SIZE_MB'));
-  return Number.isFinite(mb) && mb > 0 ? mb : DEFAULT_MAX_MB;
+  return maxUploadMb(config.get('FILE_MAX_SIZE_MB'));
 }
 
 /**

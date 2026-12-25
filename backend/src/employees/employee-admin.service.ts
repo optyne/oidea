@@ -19,6 +19,8 @@ import { LOCKED_TX_OPTIONS, lockEmployeeProfile, lockUser } from '../common/iden
 import { actorStanding, assessIdentity, IdentityAction, identityRefusal } from './identity-guard';
 import { profileAuditChanges } from './employee-audit';
 import { resolveUserIdByEmail } from '../common/email-lookup';
+import { ChannelDepartureService, Departure } from '../channels/channel-departure.service';
+import { RealtimeService } from '../realtime/realtime.service';
 
 type Db = Prisma.TransactionClient | PrismaService;
 
@@ -205,6 +207,8 @@ export class EmployeeAdminService {
     private readonly userStatus: UserStatusService,
     private readonly sockets: SocketRegistry,
     private readonly employees: EmployeesService,
+    private readonly departures: ChannelDepartureService,
+    private readonly realtime: RealtimeService,
   ) {}
 
   // ─────────────── 讀 ───────────────
@@ -441,7 +445,10 @@ export class EmployeeAdminService {
         canceledScheduledMessages: 0,
         disabledAutomationRules: 0,
       };
+      let departure: Departure | null = null;
+      let leftWorkspaceIds: string[] = [];
       if (userId) {
+        const joined = await this.departures.channelsOf(tx, userId);
         await tx.user.update({
           where: { id: userId },
           data: { disabledAt: now, tokenVersion: { increment: 1 } },
@@ -450,17 +457,25 @@ export class EmployeeAdminService {
         stats.revokedBots = (
           await tx.botAccount.updateMany({ where: { createdById: userId, revokedAt: null }, data: { revokedAt: now } })
         ).count;
+        const memberships = await tx.workspaceMember.findMany({ where: { userId }, select: { workspaceId: true } });
+        leftWorkspaceIds = memberships.map((m) => m.workspaceId);
         stats.removedMemberships = (await tx.workspaceMember.deleteMany({ where: { userId } })).count;
         Object.assign(stats, await this.removeActingAs(tx, userId));
+        // 他待過的頻道：沒有管理員就換人接手，私人頻道沒人了就刪除（跟離開頻道同一套規則）
+        departure = await this.departures.tidy(tx, joined);
       }
-      return { profile, stats, userId, userResolvedBy: target.via };
+      return { profile, stats, userId, userResolvedBy: target.via, departure, leftWorkspaceIds };
     }, LOCKED_TX_OPTIONS);
 
     const userId = outcome.userId;
     let disconnectedSockets = 0;
     if (userId) {
+      // 斷線之前先告訴他的每個分頁：這些工作空間已經不能用了
+      for (const id of outcome.leftWorkspaceIds) this.realtime.toUser(userId, 'workspaceRemoved', { workspaceId: id });
       // 立刻斷線：他已經不在工作空間裡，還開著的連線不能再收到任何訊息
       disconnectedSockets = this.sockets.disconnectUser(userId);
+      // 留在頻道裡的同事：人數少一個、誰接手管理
+      if (outcome.departure) await this.departures.announce(outcome.departure);
       // commit 之後再撤銷一次：撈出交易途中才 commit 的 refresh token 換發與新建的 bot
       outcome.stats.revokedRefreshTokens += await this.refreshTokens.revokeAllForUser(userId);
       outcome.stats.revokedBots += (

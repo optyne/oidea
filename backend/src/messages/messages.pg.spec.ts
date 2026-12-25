@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { describePg, seedWorkspace } from '../common/testing/pg';
 import { ChatHarness } from '../realtime/testing/chat-harness';
+import { StorageService } from '../storage/storage.service';
 
 /** 訊息的發送、讀取、編輯、刪除、表情與釘選（規格 §5.2）。通知見 message-notifier.pg.spec.ts。 */
 describePg('訊息（真的 HTTP、socket 與 Postgres）', (prisma) => {
@@ -282,6 +283,25 @@ describePg('訊息（真的 HTTP、socket 與 Postgres）', (prisma) => {
   });
 
   describe('刪除', () => {
+    it('附件是 2026-12-25 以前的舊檔（沒有 objectKey）：物件路徑從舊網址反推，一樣清掉', async () => {
+      const storage = chat.get(StorageService) as { bucket?: string };
+      storage.bucket = 'oidea-uploads';
+      try {
+        const channelId = await makeChannel();
+        const legacyKey = `${workspaceId}/1700000000000-舊檔 #1.txt`;
+        const legacy = await makeFile({ objectKey: null, url: `minio:9000/oidea-uploads/${legacyKey}` });
+        const elsewhere = await makeFile({ objectKey: null, url: 'minio:9000/other-bucket/x.txt' });
+        const message = await chat.send(u.ann, channelId, '舊附件', { fileIds: [legacy.id, elsewhere.id] });
+        const before = chat.removedObjects.length;
+        await chat.ok(u.ann, `DELETE /messages/${message.id}`);
+        // 反推不出路徑的（不是現在這個 bucket）就不動物件
+        expect(chat.removedObjects.slice(before)).toEqual([legacyKey]);
+        expect(await prisma.file.count({ where: { id: { in: [legacy.id, elsewhere.id] }, deletedAt: null } })).toBe(0);
+      } finally {
+        delete storage.bucket;
+      }
+    });
+
     it('有回覆的主訊息留下空殼：每個讀得到的地方都不含原本的內容、附件與表情；回覆刪光後空殼也消失', async () => {
       const channelId = await makeChannel();
       const file = await makeFile({ fileName: '機密.pdf' });

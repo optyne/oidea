@@ -7,7 +7,7 @@ import { MessagesService } from '../messages/messages.service';
 
 describe('AutomationEngine (P-15)', () => {
   let engine: AutomationEngine;
-  let automation: { findActiveForTrigger: jest.Mock };
+  let automation: { findActiveForTrigger: jest.Mock; isActiveMember: jest.Mock };
   let notifications: { create: jest.Mock };
   let messages: { create: jest.Mock };
 
@@ -20,7 +20,7 @@ describe('AutomationEngine (P-15)', () => {
   };
 
   beforeEach(async () => {
-    automation = { findActiveForTrigger: jest.fn() };
+    automation = { findActiveForTrigger: jest.fn(), isActiveMember: jest.fn().mockResolvedValue(true) };
     notifications = { create: jest.fn().mockResolvedValue({}) };
     messages = { create: jest.fn().mockResolvedValue({}) };
 
@@ -78,6 +78,22 @@ describe('AutomationEngine (P-15)', () => {
       link: '/tasks/t-1',
     });
     expect(messages.create).not.toHaveBeenCalled();
+  });
+
+  it('MSG-6: notify_user 的對象已經不是規則那個工作空間的有效成員 → 不通知，算失敗', async () => {
+    automation.findActiveForTrigger.mockResolvedValue([
+      {
+        id: 'r-2',
+        workspaceId: 'ws-1',
+        createdBy: 'u-1',
+        action: 'notify_user',
+        actionConfig: { userId: 'u-other-ws' },
+      },
+    ]);
+    automation.isActiveMember.mockResolvedValue(false);
+    expect(await engine.onTaskCompleted(taskPayload)).toBe(0);
+    expect(automation.isActiveMember).toHaveBeenCalledWith('ws-1', 'u-other-ws');
+    expect(notifications.create).not.toHaveBeenCalled();
   });
 
   it('TC-P15-E03: 找不到任何 rule → 0 次呼叫', async () => {

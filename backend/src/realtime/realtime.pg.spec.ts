@@ -217,7 +217,10 @@ describePg('即時事件與房間（真的 socket 與 Postgres）', (prisma) => 
       const removed = socket.of('channelRemoved');
       expect(new Set(removed.map((e) => e.channelId))).toEqual(new Set([everyone, secret]));
       expect(removed.map((e) => e.reason)).toEqual(['removed', 'removed']);
-      expect(socket.received.filter((e) => e.event !== 'channelRemoved' && e.event !== 'ws_error')).toEqual([]);
+      // 除了被移出的通知，其他什麼都沒有
+      expect(socket.received.filter((e) => e.event !== 'channelRemoved' && e.event !== 'ws_error')).toEqual([
+        { event: 'workspaceRemoved', data: { workspaceId: seeded.workspaceId } },
+      ]);
     });
 
     it.each([

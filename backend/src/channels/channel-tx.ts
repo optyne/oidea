@@ -43,17 +43,24 @@ export async function insertMembers(db: Db, channelId: string, userIds: string[]
   return added.map((m) => m.userId);
 }
 
-/** 頻道沒有管理員時，由最早加入的人接手。回傳頻道裡還有沒有人。 */
-export async function ensureChannelAdmin(tx: Db, channel: { id: string; workspaceId: string }): Promise<boolean> {
+/**
+ * 頻道沒有管理員時，由最早加入的人接手。回傳頻道裡還有沒有人，以及這次接手的人
+ *（commit 之後要告訴他，見 `ChannelSummaryService.announcePromoted`）。
+ */
+export async function ensureChannelAdmin(
+  tx: Db,
+  channel: { id: string; workspaceId: string },
+): Promise<{ inhabited: boolean; promoted: string | null }> {
   const members = await tx.channelMember.findMany({
     where: { channelId: channel.id, user: activeHumanWhere(channel.workspaceId) },
-    select: { id: true, role: true },
+    select: { id: true, userId: true, role: true },
     orderBy: [{ joinedAt: 'asc' }, { id: 'asc' }],
   });
-  if (members.length > 0 && !members.some((m) => m.role === 'admin')) {
-    await tx.channelMember.update({ where: { id: members[0].id }, data: { role: 'admin' } });
+  if (members.length === 0 || members.some((m) => m.role === 'admin')) {
+    return { inhabited: members.length > 0, promoted: null };
   }
-  return members.length > 0;
+  await tx.channelMember.update({ where: { id: members[0].id }, data: { role: 'admin' } });
+  return { inhabited: true, promoted: members[0].userId };
 }
 
 /** 軟刪除頻道，並把名稱讓出來（`workspaceId, name` 是唯一鍵，不讓的話同名頻道再也建不了）。 */

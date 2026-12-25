@@ -48,6 +48,7 @@ describe('auth-config', () => {
       passwordLogin: false,
       breakGlass: false,
       endSessionUrl: null,
+      maxUploadBytes: 50 * 1024 * 1024,
     });
     const emergency = cfg({ OIDC_ISSUER: issuer, BREAK_GLASS_OWNER_EMAILS: 'boss@corp.com' }).publicConfig();
     expect(emergency).toMatchObject({ passwordLogin: false, breakGlass: true });

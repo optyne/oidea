@@ -1,12 +1,12 @@
 import { ForbiddenException } from '@nestjs/common';
 import { ChannelAccessService } from '../channels/channel-access.service';
 import { InvitesService } from '../invites/invites.service';
-import { fakePresence, fakeRealtime } from '../realtime/testing/realtime-stubs';
+import { fakeDepartures, fakePresence, fakeRealtime } from '../realtime/testing/realtime-stubs';
 import { WorkspacesService } from '../workspaces/workspaces.service';
 import { CompanyService } from './company.service';
 
 const workspacesService = (prisma: any, company: CompanyService) =>
-  new WorkspacesService(prisma, company, new ChannelAccessService(prisma), fakeRealtime(), fakePresence());
+  new WorkspacesService(prisma, company, new ChannelAccessService(prisma), fakeRealtime(), fakePresence(), fakeDepartures());
 
 /**
  * spec §4.3「邀請」：公司工作空間的成員只由員工生命週期決定。所有邀請／加人入口都回 403，
@@ -54,7 +54,7 @@ describe('公司工作空間不接受邀請', () => {
       $executeRaw: jest.fn(async () => 1),
     };
     const company = new CompanyService(prisma);
-    invites = new InvitesService(prisma, { record: jest.fn() } as any, company);
+    invites = new InvitesService(prisma, { record: jest.fn() } as any, company, fakeRealtime());
     workspaces = workspacesService(prisma, company);
   });
 

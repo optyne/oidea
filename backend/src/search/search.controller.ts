@@ -1,4 +1,4 @@
-import { Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { SearchService } from './search.service';
@@ -23,6 +23,8 @@ export class SearchController {
     @Query('types') typesCsv?: string,
     @Query('limit') limit?: string,
   ) {
+    // 沒帶的話 Prisma 會直接丟錯，變成 500
+    if (typeof workspaceId !== 'string' || !workspaceId) throw new BadRequestException('請指定 workspaceId');
     const types = new Set(
       (typesCsv?.trim() || 'messages,tasks,pages,files').split(',').map((t) => t.trim()),
     );

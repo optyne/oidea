@@ -2,15 +2,17 @@ import { createServer } from 'http';
 import type { AddressInfo } from 'net';
 import { randomUUID } from 'crypto';
 import { AiModule } from '../ai/ai.module';
+import { AutomationEngine } from '../automation/automation.engine';
+import { AutomationModule } from '../automation/automation.module';
 import { BotsModule } from '../bots/bots.module';
-import { describePg, seedWorkspace } from '../common/testing/pg';
+import { describePg, seedUser, seedWorkspace } from '../common/testing/pg';
 import { ChatHarness } from '../realtime/testing/chat-harness';
 import { ScheduledMessagesModule } from '../scheduled-messages/scheduled-messages.module';
 import { ScheduledMessagesScheduler } from '../scheduled-messages/scheduled-messages.scheduler';
 
-/** bot、排程、AI 發的訊息跟一般訊息走同一條路：同一種格式、同樣的廣播與權限。 */
+/** bot、排程、自動化、AI 發的訊息跟一般訊息走同一條路：同一種格式、同樣的廣播與權限。 */
 describePg('不是從聊天畫面發出的訊息（真的 HTTP、socket 與 Postgres）', (prisma) => {
-  const chat = new ChatHarness(prisma, [BotsModule, ScheduledMessagesModule, AiModule]);
+  const chat = new ChatHarness(prisma, [BotsModule, ScheduledMessagesModule, AutomationModule, AiModule]);
   let workspaceId: string;
   let u: Record<'owner' | 'ann' | 'bob', string>;
   let channelCount = 0;
@@ -128,6 +130,100 @@ describePg('不是從聊天畫面發出的訊息（真的 HTTP、socket 與 Post
     });
   });
 
+  describe('自動化', () => {
+    let projectId: string;
+    let taskCount = 0;
+    beforeAll(async () => {
+      projectId = (await prisma.project.create({ data: { workspaceId, name: '自動化' } })).id;
+    });
+    const rule = (action: string, actionConfig: Record<string, unknown>, as = u.ann) =>
+      chat.call(as, 'POST /automation-rules', {
+        workspaceId,
+        name: `r${++taskCount}`,
+        scope: 'project',
+        scopeId: projectId,
+        trigger: 'task_completed',
+        action,
+        actionConfig,
+      });
+    const complete = (title: string) =>
+      chat
+        .get(AutomationEngine)
+        .onTaskCompleted({ id: `t${++taskCount}`, projectId, title, assigneeId: null, dueDate: null });
+
+    it('任務完成時以建立規則的人的身分發到頻道：格式、事件、提及通知都跟一般訊息一樣', async () => {
+      const channelId = await makeChannel();
+      const created = await rule('post_to_channel', {
+        channelId,
+        contentTemplate: `@[bob](${u.bob}) 「{{task.title}}」完成了`,
+      });
+      expect(created.status).toBe(201);
+      const bob = await chat.connect(u.bob);
+      expect(await complete('報價單')).toBe(1);
+      const message = await bob.waitFor('newMessage');
+      expect(message).toMatchObject({
+        channelId,
+        senderId: u.ann,
+        type: 'text',
+        content: `@[bob](${u.bob}) 「報價單」完成了`,
+        parentId: null,
+      });
+      expect(await chat.ok(u.bob, `GET /messages/${message.id}`)).toEqual(message);
+      expect(await inbox(u.bob, channelId)).toMatchObject([{ type: 'mention' }]);
+      await prisma.automationRule.update({ where: { id: created.body.id }, data: { enabled: false } });
+    });
+
+    it('建立規則的人後來被移出頻道：不再以他的名義發訊息', async () => {
+      const channelId = await makeChannel();
+      const { body } = await rule('post_to_channel', { channelId, contentTemplate: '不該送出' });
+      await chat.ok(u.ann, `POST /channels/${channelId}/leave`);
+      const bob = await chat.connect(u.bob);
+      expect(await complete('x')).toBe(0);
+      await bob.settle();
+      expect(bob.of('newMessage')).toEqual([]);
+      expect(await prisma.message.count({ where: { channelId, content: '不該送出' } })).toBe(0);
+      await prisma.automationRule.update({ where: { id: body.id }, data: { enabled: false } });
+    });
+
+    it('規則的對象要在同一個工作空間：別的工作空間的人、頻道都不能指定', async () => {
+      const other = await seedWorkspace(prisma, ['stranger']);
+      const foreign = await prisma.channel.create({
+        data: { workspaceId: other.workspaceId, name: 'foreign', members: { create: [{ userId: u.ann }] } },
+      });
+      await prisma.workspaceMember.create({ data: { workspaceId: other.workspaceId, userId: u.ann } });
+      const nobody = await seedUser(prisma, 'nobody');
+      for (const userId of [other.users.stranger, nobody, 'no-such-id']) {
+        expect([userId, (await rule('notify_user', { userId })).status]).toEqual([userId, 400]);
+      }
+      const post = await rule('post_to_channel', { channelId: foreign.id, contentTemplate: 'x' });
+      expect(post.status).toBe(400);
+      expect(await prisma.automationRule.count({ where: { workspaceId, action: 'notify_user' } })).toBe(0);
+
+      // 同工作空間的人可以；之後他離開工作空間，規則觸發時不再通知他
+      const ok = await rule('notify_user', { userId: u.bob, title: '完成通知' });
+      expect(ok.status).toBe(201);
+      expect(await complete('第一次')).toBe(1);
+      const notified = () => prisma.notification.count({ where: { userId: u.bob, type: 'automation' } });
+      expect(await notified()).toBe(1);
+      const membership = { workspaceId_userId: { workspaceId, userId: u.bob } };
+      const member = await prisma.workspaceMember.delete({ where: membership });
+      try {
+        expect(await complete('第二次')).toBe(0);
+        expect(await notified()).toBe(1);
+      } finally {
+        await prisma.workspaceMember.create({ data: member });
+      }
+      // 舊資料裡指到別的工作空間的人的規則（建立時還沒有檢查）：觸發時擋下
+      await prisma.automationRule.update({
+        where: { id: ok.body.id },
+        data: { actionConfig: { userId: other.users.stranger } },
+      });
+      expect(await complete('第三次')).toBe(0);
+      expect(await prisma.notification.count({ where: { userId: other.users.stranger } })).toBe(0);
+      await prisma.automationRule.update({ where: { id: ok.body.id }, data: { enabled: false } });
+    });
+  });
+
   describe('AI', () => {
     /** 等 AI 的回覆出現在這條連線上。 */
     const replyOn = (socket: { waitFor: (event: string, matches: (m: any) => boolean) => Promise<any> }) =>
@@ -156,6 +252,29 @@ describePg('不是從聊天畫面發出的訊息（真的 HTTP、socket 與 Post
       expect((await replyOn(bob)).content).toHaveLength(10_000);
       expect(await inbox(u.bob, channelId)).toEqual([]);
       expect(await inbox(u.ann, channelId)).toEqual([]);
+    });
+
+    it('在討論串裡 @ai：回在同一個討論串裡，問模型的內容是這個討論串，不是頻道的主訊息', async () => {
+      const channelId = await makeChannel();
+      const root = await chat.send(u.ann, channelId, '第三季的報價討論');
+      await chat.send(u.bob, channelId, '討論串裡的第一則回覆', { parentId: root.id });
+      await chat.send(u.ann, channelId, '頻道裡不相干的主訊息');
+      const bob = await chat.connect(u.bob);
+      const question = await chat.send(u.ann, channelId, '@ai 幫我整理這個討論串', { parentId: root.id });
+      const reply = await replyOn(bob);
+      expect(reply).toMatchObject({ content: 'AI 的回答', channelId, parentId: root.id, parentReplyCount: 3 });
+      const thread = await chat.ok(u.bob, `GET /messages/thread/${root.id}`);
+      expect(thread.map((m: any) => m.id)).toEqual([expect.any(String), question.id, reply.id]);
+      const { parentReplyCount: _count, ...dto } = reply;
+      expect(thread[2]).toEqual(dto);
+
+      expect(prompts).toHaveLength(1);
+      const asked = prompts[0].messages.filter((m: any) => m.role === 'user').map((m: any) => m.content);
+      expect(asked).toEqual([
+        'ann: 第三季的報價討論',
+        'bob: 討論串裡的第一則回覆',
+        'ann: @ai 幫我整理這個討論串',
+      ]);
     });
 
     it('模型服務壞掉：訊息照樣送出，AI 回一句失敗說明', async () => {
