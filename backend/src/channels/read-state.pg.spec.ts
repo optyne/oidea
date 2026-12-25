@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { Clock } from '../common/clock';
 import { describePg, seedWorkspace } from '../common/testing/pg';
 import { MessageNotifier } from '../messages/message-notifier.service';
 import { ChatHarness } from '../realtime/testing/chat-harness';
@@ -34,6 +35,8 @@ describePg('未讀與已讀（真的 HTTP、socket 與 Postgres）', (prisma) =>
     const links = all.map((n: any) => /^\/chat\/channel\/(.+)\?messageId=([^&]+)/.exec(n.link));
     return links.filter((l: string[]) => l[1] === channelId).map((l: string[]) => l[2]).reverse();
   };
+  /** 伺服器的時鐘停住，這條測試結束才恢復。 */
+  const freezeClock = () => jest.spyOn(chat.get(Clock), 'now').mockReturnValue(new Date());
 
   it('讀到第三則時第四則仍算未讀；只會往前不會往回；同步給自己的其他分頁，不告訴別人', async () => {
     const channelId = await makeChannel();
@@ -58,8 +61,9 @@ describePg('未讀與已讀（真的 HTTP、socket 與 Postgres）', (prisma) =>
     expect(ann.of('channelRead')).toEqual([]);
   });
 
-  it('同時送出很多則：每一則都有先後，讀到第 k 則就剛好剩下後面的', async () => {
+  it('同一毫秒送出很多則：每一則都有先後，讀到第 k 則就剛好剩下後面的', async () => {
     const channelId = await makeChannel([u.bob, u.cat]);
+    freezeClock();
     await Promise.all(Array.from({ length: 24 }, (_, i) => chat.send(i % 2 ? u.ann : u.cat, channelId, `m${i}`)));
     const messages = (await chat.ok(u.bob, `GET /messages/channel/${channelId}`)).reverse();
     expect(new Set(messages.map((m: any) => m.createdAt)).size).toBe(24);
@@ -68,10 +72,11 @@ describePg('未讀與已讀（真的 HTTP、socket 與 Postgres）', (prisma) =>
     }
   });
 
-  it('沒指定就是讀到現在；緊接著的下一則照樣算未讀', async () => {
+  it('沒指定就是讀到現在；緊接著（同一毫秒）的下一則照樣算未讀', async () => {
     const channelId = await makeChannel();
-    for (let i = 0; i < 10; i++) {
-      await chat.send(u.ann, channelId, `m${i}`);
+    freezeClock();
+    // 第一輪是空頻道
+    for (let i = 0; i < 3; i++) {
       const [state] = await Promise.all([read(u.bob, channelId), read(u.bob, channelId)]);
       expect(state).toMatchObject({ unreadCount: 0 });
       await chat.send(u.ann, channelId, 'next');
@@ -181,37 +186,28 @@ describePg('未讀與已讀（真的 HTTP、socket 與 Postgres）', (prisma) =>
     expect(await listed(u.bob, channelId)).toEqual(before);
   });
 
-  it('好幾個分頁同時標已讀、按「全部已讀」：全部成功', async () => {
+  it('打開頻道的同時按「全部已讀」：兩邊都成功，不會互相等到失敗', async () => {
     const channelId = await makeChannel();
-    const at = (i: number) => new Date(Date.now() - 60_000 + i);
-    const messages = Array.from({ length: 400 }, (_, i) => ({ id: randomUUID(), createdAt: at(i) }));
-    await prisma.channelMember.updateMany({ where: { channelId }, data: { lastReadAt: at(-1) } });
-    await prisma.message.createMany({
-      data: messages.map((m) => ({ ...m, channelId, senderId: u.ann, content: '@bob' })),
-    });
-    for (let round = 0; round < 6; round++) {
-      await prisma.mention.deleteMany({ where: { userId: u.bob } });
-      await prisma.mention.createMany({ data: messages.map(({ id }) => ({ messageId: id, userId: u.bob })) });
-      await prisma.notification.deleteMany({ where: { userId: u.bob } });
-      await prisma.notification.createMany({
-        data: messages.map(({ id, createdAt }) => ({
-          userId: u.bob,
-          type: 'mention',
-          title: 'x',
-          link: `/chat/channel/${channelId}?messageId=${id}`,
-          createdAt,
-        })),
-      });
-      // 「全部已讀」只有一句 SQL、「標已讀」前面還有好幾句，錯開一點送才會真的撞在一起
-      const results = await Promise.all(
-        [0, 5, 10, 15, 20, 25, 30, 35].flatMap((delay) => [
-          chat.call(u.bob, `POST /channels/${channelId}/read`, { lastMessageId: messages[399].id }),
-          sleep(delay).then(() => chat.call(u.bob, 'POST /notifications/read-all')),
-        ]),
-      );
-      expect(results.filter((r) => r.status !== 201)).toEqual([]);
-      expect(await listed(u.bob, channelId)).toMatchObject({ unreadCount: 0, mentionCount: 0 });
-      expect(await unreadOf(channelId)).toEqual([]);
+    const messages: any[] = [];
+    for (const text of ['1', '2', '3']) messages.push(await chat.send(u.ann, channelId, text));
+    // 通知的 id 與寫入順序都跟時間相反：兩邊沒有照同一個順序鎖的話，就會各拿著一頭等對方
+    const ids = messages.map((_, i) => `${9 - i}-${randomUUID()}`);
+    for (const i of [2, 1, 0]) {
+      const link = `/chat/channel/${channelId}?messageId=${messages[i].id}`;
+      const { createdAt } = messages[i];
+      await prisma.notification.create({ data: { id: ids[i], userId: u.bob, type: 'mention', title: 'x', link, createdAt } });
     }
+    let requests!: Promise<{ status: number }[]>;
+    // 先卡住中間那一則，等兩邊都走到那裡再放開
+    await prisma.$transaction(async (tx) => {
+      await tx.notification.update({ where: { id: ids[1] }, data: { title: 'y' } });
+      requests = Promise.all([
+        chat.call(u.bob, `POST /channels/${channelId}/read`, { lastMessageId: messages[2].id }),
+        chat.call(u.bob, 'POST /notifications/read-all'),
+      ]);
+      await sleep(300);
+    });
+    expect((await requests).map((r) => r.status)).toEqual([201, 201]);
+    expect(await unreadOf(channelId)).toEqual([]);
   });
 });

@@ -73,11 +73,15 @@ export class NotificationsService {
     return notification;
   }
 
-  async markAllAsRead(userId: string) {
-    return this.prisma.notification.updateMany({
-      where: { userId, read: false },
-      data: { read: true },
-    });
+  /** 照時間鎖列，跟 `ReadStateService` 標記頻道已讀的順序一樣；同時發生時才不會互相等成死結。 */
+  async markAllAsRead(userId: string): Promise<{ count: number }> {
+    const count = await this.prisma.$executeRaw`
+      UPDATE "notifications" SET "read" = true WHERE "id" IN (
+        SELECT "id" FROM "notifications"
+         WHERE "userId" = ${userId} AND NOT "read"
+         ORDER BY "createdAt", "id"
+           FOR UPDATE)`;
+    return { count };
   }
 
   async getUnreadCount(userId: string) {

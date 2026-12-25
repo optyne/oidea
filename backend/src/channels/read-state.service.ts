@@ -126,7 +126,7 @@ export class ReadStateService {
 
   /**
    * 通知只記了連結，從連結裡的 `messageId` 找回是哪一則訊息。
-   * 照時間鎖列，跟「全部已讀」走索引 `(userId, read, createdAt)` 的順序一樣。
+   * 照時間鎖列，順序跟 `NotificationsService.markAllAsRead` 一樣。
    */
   private markNotifications(tx: Db, userId: string, channelId: string, seen: Prisma.Sql): Promise<number> {
     return tx.$executeRaw`
