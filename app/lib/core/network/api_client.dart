@@ -276,13 +276,82 @@ class ApiClient {
     return res.data!;
   }
 
-  Future<List<dynamic>> getMessages(String channelId) async {
-    final res = await _dio.get<List<dynamic>>('messages/channel/$channelId');
+  /// 開私訊；同一群人永遠拿到同一個。[userIds] 不含自己。
+  Future<Map<String, dynamic>> openDm(String workspaceId, List<String> userIds) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      'channels/dm',
+      data: {'workspaceId': workspaceId, 'userIds': userIds},
+    );
+    return res.data!;
+  }
+
+  Future<Map<String, dynamic>> updateChannel(String id, Map<String, dynamic> body) async {
+    final res = await _dio.patch<Map<String, dynamic>>('channels/$id', data: body);
+    return res.data!;
+  }
+
+  Future<void> deleteChannel(String id) async {
+    await _dio.delete('channels/$id');
+  }
+
+  Future<Map<String, dynamic>> joinChannel(String id) async {
+    final res = await _dio.post<Map<String, dynamic>>('channels/$id/join');
+    return res.data!;
+  }
+
+  Future<void> leaveChannel(String id) async {
+    await _dio.post('channels/$id/leave');
+  }
+
+  Future<Map<String, dynamic>> addChannelMembers(String id, List<String> userIds) async {
+    final res = await _dio.post<Map<String, dynamic>>('channels/$id/members', data: {'userIds': userIds});
+    return res.data!;
+  }
+
+  Future<Map<String, dynamic>> removeChannelMember(String id, String userId) async {
+    final res = await _dio.delete<Map<String, dynamic>>('channels/$id/members/$userId');
+    return res.data!;
+  }
+
+  /// 標記已讀到 [lastMessageId]；帶 [threadId] 時只清那個討論串的提及與通知。
+  Future<Map<String, dynamic>> markChannelRead(String id, {String? lastMessageId, String? threadId}) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      'channels/$id/read',
+      data: {
+        if (lastMessageId != null) 'lastMessageId': lastMessageId,
+        if (threadId != null) 'threadId': threadId,
+      },
+    );
+    return res.data ?? const {};
+  }
+
+  Future<Map<String, dynamic>> getMessage(String id) async {
+    final res = await _dio.get<Map<String, dynamic>>('messages/$id');
+    return res.data!;
+  }
+
+  /// 頻道的主訊息，新到舊。[before] 往前翻；[around] 取某一則的前後各一半。
+  Future<List<dynamic>> getMessages(String channelId, {String? before, String? around, int? limit}) async {
+    final res = await _dio.get<List<dynamic>>(
+      'messages/channel/$channelId',
+      queryParameters: {
+        if (before != null) 'before': before,
+        if (around != null) 'around': around,
+        if (limit != null) 'limit': limit,
+      },
+    );
     return res.data ?? [];
   }
 
-  Future<List<dynamic>> getThread(String parentId) async {
-    final res = await _dio.get<List<dynamic>>('messages/thread/$parentId');
+  /// 討論串的回覆，舊到新，最近的 [limit] 則；[before] 往前翻。
+  Future<List<dynamic>> getThread(String parentId, {String? before, int? limit}) async {
+    final res = await _dio.get<List<dynamic>>(
+      'messages/thread/$parentId',
+      queryParameters: {
+        if (before != null) 'before': before,
+        if (limit != null) 'limit': limit,
+      },
+    );
     return res.data ?? [];
   }
 
@@ -466,13 +535,16 @@ class ApiClient {
     return res.data ?? [];
   }
 
-  Future<void> addMessageReaction(String messageId, String emoji) async {
-    await _dio.post('messages/$messageId/reactions', data: {'emoji': emoji});
+  /// 兩個表情接口都回 `{ messageId, channelId, parentId, reactions }`。
+  Future<Map<String, dynamic>> addMessageReaction(String messageId, String emoji) async {
+    final res = await _dio.post<Map<String, dynamic>>('messages/$messageId/reactions', data: {'emoji': emoji});
+    return res.data ?? const {};
   }
 
-  Future<void> removeMessageReaction(String messageId, String emoji) async {
+  Future<Map<String, dynamic>> removeMessageReaction(String messageId, String emoji) async {
     final enc = Uri.encodeComponent(emoji);
-    await _dio.delete('messages/$messageId/reactions/$enc');
+    final res = await _dio.delete<Map<String, dynamic>>('messages/$messageId/reactions/$enc');
+    return res.data ?? const {};
   }
 
   Future<Map<String, dynamic>> updateMessage(String id, String content) async {
@@ -560,14 +632,14 @@ class ApiClient {
     return res.data ?? [];
   }
 
-  /// C-16 跨頻道廣播 — 同一內容送到多個頻道。
-  Future<List<dynamic>> broadcastMessages({
+  /// 同一內容送到多個頻道；回 `{ broadcastId, messages }`。
+  Future<Map<String, dynamic>> broadcastMessages({
     required List<String> channelIds,
     required String content,
     String type = 'text',
     Map<String, dynamic>? metadata,
   }) async {
-    final res = await _dio.post<List<dynamic>>(
+    final res = await _dio.post<Map<String, dynamic>>(
       'messages/broadcast',
       data: {
         'channelIds': channelIds,
@@ -576,10 +648,10 @@ class ApiClient {
         if (metadata != null) 'metadata': metadata,
       },
     );
-    return res.data ?? [];
+    return res.data ?? const {};
   }
 
-  /// C-18 將訊息轉為任務。
+  /// 將訊息轉為任務。
   Future<Map<String, dynamic>> convertMessageToTask(
     String messageId, {
     required String projectId,
@@ -1225,14 +1297,18 @@ class ApiClient {
     await _dio.delete('files/$id');
   }
 
-  /// 上傳檔案至 MinIO 並同時寫入 File 表；帶 [messageId] 或 [taskId] 以建立關聯。
+  /// 上傳檔案，回 FileDto。聊天的附件帶 [channelId]，任務的附件帶 [taskId]。
+  ///
+  /// 大檔在慢的網路上會超過一般接口的 15 秒逾時，所以上傳另外放寬。
   Future<Map<String, dynamic>> uploadFile({
     required String workspaceId,
     required List<int> bytes,
     required String fileName,
-    String? messageId,
+    String? channelId,
     String? taskId,
     String? folderPath,
+    void Function(int sent, int total)? onSendProgress,
+    CancelToken? cancelToken,
   }) async {
     final form = FormData.fromMap({
       'file': MultipartFile.fromBytes(bytes, filename: fileName),
@@ -1242,10 +1318,17 @@ class ApiClient {
       data: form,
       queryParameters: {
         'workspaceId': workspaceId,
-        if (messageId != null) 'messageId': messageId,
+        if (channelId != null) 'channelId': channelId,
         if (taskId != null) 'taskId': taskId,
         if (folderPath != null && folderPath.isNotEmpty) 'folderPath': folderPath,
       },
+      // 網頁版把 receiveTimeout 當成整個請求的上限（含上傳），所以兩個都要放寬。
+      options: Options(
+        sendTimeout: const Duration(minutes: 10),
+        receiveTimeout: const Duration(minutes: 10),
+      ),
+      onSendProgress: onSendProgress,
+      cancelToken: cancelToken,
     );
     return res.data!;
   }

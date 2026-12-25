@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/network/api_url.dart';
 import '../../core/theme/app_theme.dart';
 
 class LoadingWidget extends ConsumerWidget {
@@ -67,7 +68,7 @@ class EmptyStateWidget extends ConsumerWidget {
           children: [
             Icon(icon, size: 64, color: Colors.grey.shade400),
             const SizedBox(height: OideaSpace.space4),
-            Text(title, style: Theme.of(context).textTheme.titleLarge),
+            Text(title, textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleLarge),
             if (subtitle != null) ...[
               const SizedBox(height: OideaSpace.space2),
               Text(subtitle!, textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.grey)),
@@ -91,17 +92,15 @@ class UserAvatar extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (avatarUrl != null && avatarUrl!.isNotEmpty) {
-      return CircleAvatar(
-        radius: radius,
-        backgroundImage: NetworkImage(avatarUrl!),
-      );
-    }
+    final url = resolveApiUrl(avatarUrl);
     return CircleAvatar(
       radius: radius,
       backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+      // 圖片載入前或載入失敗時，底下的名字首字就會露出來。
+      foregroundImage: url == null ? null : NetworkImage(url),
+      onForegroundImageError: url == null ? null : (_, __) {},
       child: Text(
-        name.isNotEmpty ? name[0].toUpperCase() : '?',
+        name.isNotEmpty ? name.characters.first.toUpperCase() : '?',
         style: TextStyle(
           fontSize: radius * 0.9,
           fontWeight: FontWeight.bold,

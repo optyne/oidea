@@ -1,9 +1,19 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/network/api_client.dart';
+import '../../../../core/network/api_error.dart';
+import '../../../../shared/feedback.dart';
 import '../../../../shared/widgets/common_widgets.dart';
-import '../../../mentions/presentation/widgets/mention_text_field.dart';
+import '../../../auth/providers/auth_provider.dart';
+import '../../../chat/models/chat_models.dart';
+import '../../../chat/state/people.dart';
+import '../../../files/file_links.dart';
+import '../../../files/open_file.dart';
+import '../../../mentions/mention_text_controller.dart';
+import '../../../mentions/presentation/widgets/mention_input.dart';
 import '../../../../shared/widgets/message_body.dart';
 import '../../../workspace/providers/workspace_provider.dart';
 import '../../providers/project_provider.dart';
@@ -18,9 +28,31 @@ class TaskDetailPage extends ConsumerStatefulWidget {
 }
 
 class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
-  final _commentController = TextEditingController();
+  final _commentController = MentionTextController();
   final _subtaskController = TextEditingController();
   bool _addingSubtask = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // 附件的網址幾個小時就到期，再次打開同一個任務時重抓一次。
+    if (ref.exists(taskProvider(widget.taskId))) {
+      scheduleMicrotask(() {
+        if (mounted) ref.invalidate(taskProvider(widget.taskId));
+      });
+    }
+  }
+
+  Future<void> _addComment() async {
+    final text = _commentController.markup.trim();
+    if (text.isEmpty) return;
+    final sent = await tryAction(context, fallback: '評論送出失敗，請再試一次', () async {
+      await ref.read(apiClientProvider).addComment(widget.taskId, text);
+    });
+    if (!sent || !mounted) return;
+    _commentController.clear();
+    ref.invalidate(taskProvider(widget.taskId));
+  }
 
   @override
   void dispose() {
@@ -34,7 +66,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       await ref.read(apiClientProvider).toggleSubtask(subtaskId);
       ref.invalidate(taskProvider(widget.taskId));
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('操作失敗：$e')));
+      if (mounted) showNotice(context, apiErrorMessage(e, fallback: '操作失敗，請再試一次'));
     }
   }
 
@@ -65,10 +97,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
           );
       if (mounted) ref.invalidate(taskProvider(widget.taskId));
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('上傳失敗：$e')));
-      }
+      if (mounted) showNotice(context, apiErrorMessage(e, fallback: '上傳失敗，請再試一次'));
     }
   }
 
@@ -80,7 +109,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
       setState(() => _addingSubtask = false);
       ref.invalidate(taskProvider(widget.taskId));
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('新增失敗：$e')));
+      if (mounted) showNotice(context, apiErrorMessage(e, fallback: '新增失敗，請再試一次'));
     }
   }
 
@@ -163,10 +192,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
                   });
                   ref.invalidate(taskProvider(widget.taskId));
                 } catch (e) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context)
-                        .showSnackBar(SnackBar(content: Text('更新失敗：$e')));
-                  }
+                  if (mounted) showNotice(context, apiErrorMessage(e, fallback: '更新失敗，請再試一次'));
                 }
               },
               child: const Text('儲存'),
@@ -182,6 +208,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
   @override
   Widget build(BuildContext context) {
     final taskAsync = ref.watch(taskProvider(widget.taskId));
+    final myId = ref.watch(authStateProvider.select((s) => s.userId));
     final theme = Theme.of(context);
 
     return Scaffold(
@@ -197,12 +224,14 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
             loading: () => const SizedBox.shrink(),
             error: (_, __) => const SizedBox.shrink(),
           ),
-          IconButton(icon: const Icon(Icons.more_vert), onPressed: () {}),
         ],
       ),
       body: taskAsync.when(
         loading: () => const LoadingWidget(),
-        error: (e, _) => AppErrorWidget(message: e.toString()),
+        error: (e, _) => AppErrorWidget(
+          message: apiErrorMessage(e, fallback: '任務載入失敗，請再試一次'),
+          onRetry: () => ref.invalidate(taskProvider(widget.taskId)),
+        ),
         data: (task) {
           final comments = (task['comments'] as List<dynamic>?) ?? [];
           final subtasks = (task['subtasks'] as List<dynamic>?) ?? [];
@@ -363,18 +392,20 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
                 ),
                 const SizedBox(height: OideaSpace.space2),
                 ...((task['files'] as List<dynamic>?) ?? []).map((f) {
-                  final file = f as Map<String, dynamic>;
-                  final name = file['fileName'] as String? ?? '';
-                  final type = file['fileType'] as String? ?? '';
-                  final size = file['fileSize'];
-                  final isImage = type.startsWith('image/');
+                  final file = ChatFile.fromJson(f as Map<String, dynamic>);
+                  void open({bool download = false}) =>
+                      tryAction(context, () => openFile(context, file, download: download), fallback: '檔案打不開，請再試一次');
                   return ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: Icon(
-                      isImage ? Icons.image_outlined : Icons.insert_drive_file_outlined,
+                    leading: Icon(fileIcon(file.fileType), color: fileColor(file.fileType)),
+                    title: Text(file.fileName, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(formatFileSize(file.fileSize)),
+                    onTap: open,
+                    trailing: IconButton(
+                      icon: const Icon(Icons.download_outlined),
+                      tooltip: '下載 ${file.fileName}',
+                      onPressed: () => open(download: true),
                     ),
-                    title: Text(name, overflow: TextOverflow.ellipsis),
-                    subtitle: size is int ? Text(_formatBytes(size)) : null,
                   );
                 }),
                 if ((task['files'] as List?)?.isEmpty ?? true)
@@ -411,6 +442,8 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
                     subtitle: MessageBody(
                       content: (c['content'] as String?) ?? '',
                       baseStyle: const TextStyle(fontSize: OideaFontSize.size14),
+                      selectable: true,
+                      myId: myId,
                     ),
                   );
                 }),
@@ -462,49 +495,25 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
         child: Row(
           children: [
             Expanded(
-              child: Builder(builder: (ctx) {
-                final wsId = ref.watch(currentWorkspaceIdProvider);
-                const decoration = InputDecoration(
+              child: MentionInput(
+                controller: _commentController,
+                candidates: [for (final u in ref.watch(workspacePeopleProvider)) if (u.id != myId) u],
+                maxLines: 5,
+                decoration: const InputDecoration(
                   hintText: '新增評論… 用 @ 提及成員',
                   border: OutlineInputBorder(),
                   isDense: true,
                   contentPadding:
                       EdgeInsets.symmetric(horizontal: OideaSpace.space3, vertical: OideaSpace.space25),
-                );
-                Future<void> submit(String v) async {
-                  if (v.trim().isEmpty) return;
-                  await ref.read(apiClientProvider).addComment(widget.taskId, v.trim());
-                  _commentController.clear();
-                  ref.invalidate(taskProvider(widget.taskId));
-                }
-                if (wsId == null) {
-                  return TextField(
-                    controller: _commentController,
-                    decoration: decoration,
-                    onSubmitted: submit,
-                  );
-                }
-                return MentionTextField(
-                  controller: _commentController,
-                  workspaceId: wsId,
-                  decoration: decoration,
-                  onSubmitted: submit,
-                );
-              }),
+                ),
+                onSubmit: _addComment,
+              ),
             ),
             const SizedBox(width: OideaSpace.space2),
             IconButton(
               icon: const Icon(Icons.send),
-              onPressed: () async {
-                final text = _commentController.text.trim();
-                if (text.isNotEmpty) {
-                  await ref
-                      .read(apiClientProvider)
-                      .addComment(widget.taskId, text);
-                  _commentController.clear();
-                  ref.invalidate(taskProvider(widget.taskId));
-                }
-              },
+              tooltip: '送出評論',
+              onPressed: _addComment,
             ),
           ],
         ),
@@ -542,12 +551,6 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
           'low': '🟢 低',
         }[priority] ??
         '🟡 中';
-  }
-
-  static String _formatBytes(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
   }
 
   String _actionLabel(String? action) {

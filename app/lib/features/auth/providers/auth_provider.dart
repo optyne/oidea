@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../../../core/network/api_client.dart';
+import '../../../core/network/api_error.dart';
 import '../../../core/network/auth_session.dart';
 import '../../../core/network/socket_service.dart';
 import '../../workspace/workspace_storage.dart';
@@ -13,6 +15,9 @@ import '../sso/sso_callback.dart';
 import '../sso/sso_service.dart';
 
 class AuthState {
+  /// 還在用上次留下的憑證還原登入。這時還不知道有沒有登入，畫面先顯示載入中，
+  /// 不要閃過登入頁，也不要丟掉原本的網址。
+  final bool isRestoring;
   final bool isLoading;
   final bool isAuthenticated;
   final String? userId;
@@ -22,6 +27,7 @@ class AuthState {
   final String? error;
 
   const AuthState({
+    this.isRestoring = false,
     this.isLoading = false,
     this.isAuthenticated = false,
     this.userId,
@@ -32,6 +38,7 @@ class AuthState {
   });
 
   AuthState copyWith({
+    bool? isRestoring,
     bool? isLoading,
     bool? isAuthenticated,
     String? userId,
@@ -41,6 +48,7 @@ class AuthState {
     String? error,
   }) {
     return AuthState(
+      isRestoring: isRestoring ?? this.isRestoring,
       isLoading: isLoading ?? this.isLoading,
       isAuthenticated: isAuthenticated ?? this.isAuthenticated,
       userId: userId ?? this.userId,
@@ -63,37 +71,15 @@ final authStateProvider = StateNotifierProvider<AuthNotifier, AuthState>((ref) {
 
 const badCredentialsMessage = '帳號或密碼錯誤';
 
+const _sessionExpiredMessage = '登入已過期，請重新登入';
+
 String _formatAuthError(Object e) {
-  if (e is! DioException) return e.toString();
-  final uri = e.requestOptions.uri;
-  final code = e.response?.statusCode;
-  if (code == 404) {
-    return '找不到此 API（404）\n$uri\n'
-        '請確認：① 後端已執行 npm run start:dev ② 網址須含 /api\n'
-        '③ Android 模擬器預設連宿主機請用 10.0.2.2（本專案未設 API_URL 時已自動）\n'
-        '④ 實體手機請用 --dart-define 設電腦區網 IP，勿用 localhost。';
-  }
-  if (code == 401) {
-    return badCredentialsMessage;
-  }
-  switch (e.type) {
-    case DioExceptionType.connectionTimeout:
-    case DioExceptionType.sendTimeout:
-    case DioExceptionType.receiveTimeout:
-      return '連線逾時\n$uri';
-    case DioExceptionType.connectionError:
-      return '無法連上後端\n$uri\n'
-          '實體手機上 localhost 指向手機本身。請用電腦區網 IP，例如：\n'
-          'flutter run --dart-define=BACKEND_HOST=192.168.x.x\n'
-          '（後端埠非 3001 時再加 --dart-define=BACKEND_PORT=…）\n'
-          '或完整指定 API_URL／WS_URL。';
-    default:
-      break;
-  }
-  if (code != null) {
-    return '請求失敗（HTTP $code）\n$uri';
-  }
-  return '網路錯誤\n$uri';
+  const failed = '登入失敗，請稍後再試';
+  return switch (e is DioException ? e.response?.statusCode : null) {
+    401 => badCredentialsMessage,
+    404 => failed,
+    _ => apiErrorMessage(e, fallback: failed),
+  };
 }
 
 class AuthNotifier extends StateNotifier<AuthState> {
@@ -104,9 +90,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
   StreamSubscription<void>? _expiredSub;
   static const _storage = FlutterSecureStorage();
 
-  AuthNotifier(this._ref, this._api, this._socket, this._session) : super(const AuthState()) {
+  AuthNotifier(this._ref, this._api, this._socket, this._session) : super(const AuthState(isRestoring: true)) {
     _expiredSub = _session.onSessionExpired.listen((_) => _onSessionExpired());
-    _checkAuth();
+    unawaited(_restore());
   }
 
   @override
@@ -120,7 +106,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
   Future<void> _onSessionExpired() async {
     if (!state.isAuthenticated) return;
     _socket.disconnect();
-    state = const AuthState(error: '登入已過期，請重新登入');
+    state = const AuthState(error: _sessionExpiredMessage);
     _ref.read(currentWorkspaceIdProvider.notifier).state = null;
     await WorkspaceStorage.write(null);
     _ref.invalidate(workspacesProvider);
@@ -151,24 +137,51 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
-  Future<void> _checkAuth() async {
-    final token = await _session.store.readAccessToken();
-    if (token != null) {
+  /// 使用者按「重新整理」：再抓一次自己有哪些工作空間。
+  Future<void> reloadWorkspaces() => _bootstrapWorkspace();
+
+  /// 用上次留下的憑證還原登入。
+  Future<void> _restore() async {
+    try {
+      if (await _session.store.readAccessToken() == null) return;
+      final user = await _getMeWhenReachable();
+      if (user == null) return;
+      state = state.copyWith(
+        isRestoring: false,
+        isAuthenticated: true,
+        userId: user['id'],
+        email: user['email'],
+        displayName: user['displayName'],
+        avatarUrl: user['avatarUrl'],
+      );
+      _socket.connect();
+      await _bootstrapWorkspace();
+    } catch (_) {
+      // 讀不到憑證，當作沒有登入。
+    } finally {
+      if (mounted && state.isRestoring) state = state.copyWith(isRestoring: false, error: state.error);
+    }
+  }
+
+  /// 後端說憑證無效才算登出，回 null。連不上或後端正在更新時，憑證還是好的，等一下再試，
+  /// 不然每次更新時重新整理頁面的人都會被登出。
+  Future<Map<String, dynamic>?> _getMeWhenReachable() async {
+    for (var wait = 2; mounted; wait = math.min(wait * 2, 15)) {
       try {
-        final user = await _api.getMe();
-        state = state.copyWith(
-          isAuthenticated: true,
-          userId: user['id'],
-          email: user['email'],
-          displayName: user['displayName'],
-          avatarUrl: user['avatarUrl'],
-        );
-        _socket.connect();
-        await _bootstrapWorkspace();
-      } catch (_) {
-        await _session.store.clear();
+        return await _api.getMe();
+      } catch (e) {
+        final status = e is DioException ? e.response?.statusCode : 401;
+        if (!mounted) return null;
+        if (const [400, 401, 403, 404].contains(status)) {
+          state = state.copyWith(error: _sessionExpiredMessage);
+          await _session.store.clear();
+          return null;
+        }
+        state = state.copyWith(error: '連不上伺服器，重新連線中…');
+        await Future<void>.delayed(Duration(seconds: wait));
       }
     }
+    return null;
   }
 
   /// [breakGlass]: emergency owner login. The backend answers 404 for anyone

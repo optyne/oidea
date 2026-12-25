@@ -1,12 +1,13 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../config/feature_flags.dart';
 import '../../features/auth/presentation/pages/auth_callback_page.dart';
 import '../../features/auth/presentation/pages/login_page.dart';
 import '../../features/auth/providers/auth_provider.dart';
 import '../../features/auth/sso/sso_service.dart' show ssoCallbackPath;
-import '../../features/chat/presentation/pages/chat_home_page.dart';
-import '../../features/chat/presentation/pages/channel_page.dart';
-import '../../features/chat/presentation/pages/thread_page.dart';
+import '../../features/chat/presentation/pages/chat_page.dart';
+import '../../features/notifications/presentation/pages/notifications_page.dart';
 import '../../features/project/presentation/pages/project_home_page.dart';
 import '../../features/project/presentation/pages/board_page.dart';
 import '../../features/project/presentation/pages/task_detail_page.dart';
@@ -53,14 +54,32 @@ String? authRedirect(String loc, {required bool isAuthenticated}) {
   return null;
 }
 
-final routerProvider = Provider<GoRouter>((ref) {
-  final authState = ref.watch(authStateProvider);
+/// 聊天頁。頻道、討論串、要跳過去的訊息都在網址上。
+///
+/// 兩條聊天路由用同一個 key，所以換頻道是同一頁換參數，左邊的列表不會重建。
+Page<void> _chatPage(BuildContext context, GoRouterState state) => NoTransitionPage(
+      key: const ValueKey('chat'),
+      child: ChatPage(
+        channelId: state.pathParameters['channelId'],
+        threadId: state.uri.queryParameters['thread'],
+        messageId: state.uri.queryParameters['messageId'],
+      ),
+    );
 
-  return GoRouter(
+/// 整個 App 只有一個路由器。登入、登出時重新判斷要不要轉址，但不重建，
+/// 不然改個名字、換張頭像都會被帶回首頁。
+final routerProvider = Provider<GoRouter>((ref) {
+  final signedIn = ValueNotifier(ref.read(authStateProvider).isAuthenticated);
+  ref.listen(authStateProvider.select((s) => s.isAuthenticated), (_, now) => signedIn.value = now);
+
+  final router = GoRouter(
     initialLocation: '/chat',
+    refreshListenable: signedIn,
+    // 沒有這一頁（包括關掉的開會），回到聊天。
+    onException: (context, state, router) => router.go('/chat'),
     redirect: (context, state) {
       final loc = state.matchedLocation;
-      final base = authRedirect(loc, isAuthenticated: authState.isAuthenticated);
+      final base = authRedirect(loc, isAuthenticated: signedIn.value);
       if (base != null) return base;
       // /admin/*：權限已載入且不足就導走；還沒載入先放行，由頁面上的 AdminGuard 等載入完再判斷。
       if (loc == '/admin' || loc.startsWith('/admin/')) {
@@ -80,36 +99,13 @@ final routerProvider = Provider<GoRouter>((ref) {
         ),
       ),
       ShellRoute(
-        builder: (context, state, child) => MainShell(child: child),
+        builder: (context, state, child) => MainShell(location: state.uri.path, child: child),
         routes: [
+          GoRoute(path: '/chat', pageBuilder: _chatPage),
+          GoRoute(path: '/chat/channel/:channelId', pageBuilder: _chatPage),
           GoRoute(
-            path: '/chat',
-            builder: (context, state) => const ChatHomePage(),
-            routes: [
-              GoRoute(
-                path: 'channel/:channelId',
-                builder: (context, state) => ChannelPage(
-                  channelId: state.pathParameters['channelId']!,
-                ),
-                routes: [
-                  GoRoute(
-                    path: 'thread/:parentId',
-                    builder: (context, state) {
-                      final extra = state.extra;
-                      Map<String, dynamic>? parentSummary;
-                      if (extra is Map<String, dynamic>) {
-                        parentSummary = extra;
-                      }
-                      return ThreadPage(
-                        channelId: state.pathParameters['channelId']!,
-                        parentId: state.pathParameters['parentId']!,
-                        parentSummary: parentSummary,
-                      );
-                    },
-                  ),
-                ],
-              ),
-            ],
+            path: '/notifications',
+            builder: (context, state) => const NotificationsPage(),
           ),
           GoRoute(
             path: '/projects',
@@ -131,18 +127,19 @@ final routerProvider = Provider<GoRouter>((ref) {
               ),
             ],
           ),
-          GoRoute(
-            path: '/meetings',
-            builder: (context, state) => const MeetingHomePage(),
-            routes: [
-              GoRoute(
-                path: 'room/:meetingId',
-                builder: (context, state) => MeetingRoomPage(
-                  meetingId: state.pathParameters['meetingId']!,
+          if (ref.watch(meetingsEnabledProvider))
+            GoRoute(
+              path: '/meetings',
+              builder: (context, state) => const MeetingHomePage(),
+              routes: [
+                GoRoute(
+                  path: 'room/:meetingId',
+                  builder: (context, state) => MeetingRoomPage(
+                    meetingId: state.pathParameters['meetingId']!,
+                  ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
           GoRoute(
             path: '/whiteboard',
             builder: (context, state) => const WhiteboardHomePage(),
@@ -277,4 +274,9 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
     ],
   );
+  ref.onDispose(() {
+    router.dispose();
+    signedIn.dispose();
+  });
+  return router;
 });

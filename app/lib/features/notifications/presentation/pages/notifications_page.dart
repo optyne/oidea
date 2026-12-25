@@ -1,119 +1,124 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:timeago/timeago.dart' as timeago;
+import 'package:go_router/go_router.dart';
 
+import '../../../../core/config/feature_flags.dart';
 import '../../../../core/network/api_client.dart';
-import '../../../../shared/widgets/common_widgets.dart';
-import '../../providers/notifications_provider.dart';
+import '../../../../core/network/api_error.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/theme/context_colors.dart';
+import '../../../../shared/feedback.dart';
+import '../../../../shared/time_format.dart';
+import '../../../../shared/widgets/common_widgets.dart';
+import '../../../mentions/mention_markup.dart';
+import '../../notification_route.dart';
+import '../../providers/notifications_provider.dart';
 
 class NotificationsPage extends ConsumerWidget {
   const NotificationsPage({super.key});
 
+  static void _refresh(ProviderContainer app) {
+    app
+      ..invalidate(notificationsListProvider)
+      ..read(unreadNotificationCountProvider.notifier).refresh();
+  }
+
+  /// 打開那則通知在說的東西，順便標成已讀。沒標成也不擋著打開。
+  Future<void> _open(BuildContext context, AppNotification n) async {
+    final app = ProviderScope.containerOf(context, listen: false);
+    final api = app.read(apiClientProvider);
+    if (!n.read) api.markNotificationRead(n.id).then((_) => _refresh(app)).ignore();
+    await tryAction(context, fallback: '這則通知打不開，請稍後再試', () async {
+      final route = await notificationRoute(n.link, api, meetingsEnabled: app.read(meetingsEnabledProvider));
+      if (!context.mounted) return;
+      route == null ? showNotice(context, '這則通知沒有可以打開的頁面') : context.go(route);
+    });
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final listAsync = ref.watch(notificationsListProvider);
+    final list = ref.watch(notificationsListProvider);
+    final hasUnread = list.valueOrNull?.any((n) => !n.read) ?? false;
     return Scaffold(
       appBar: AppBar(
         title: const Text('通知'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.done_all),
-            tooltip: '全部標為已讀',
-            onPressed: () async {
-              await ref.read(apiClientProvider).markAllNotificationsRead();
-              ref.invalidate(notificationsListProvider);
-              ref.invalidate(unreadNotificationCountProvider);
-            },
+          TextButton.icon(
+            icon: const Icon(Icons.done_all, size: OideaSize.iconSm),
+            label: const Text('全部標為已讀'),
+            onPressed: hasUnread
+                ? () => tryAction(context, () async {
+                      final app = ProviderScope.containerOf(context, listen: false);
+                      await app.read(apiClientProvider).markAllNotificationsRead();
+                      _refresh(app);
+                    })
+                : null,
           ),
+          const SizedBox(width: OideaSpace.space2),
         ],
       ),
-      body: listAsync.when(
+      body: list.when(
+        skipLoadingOnReload: true,
+        skipError: true,
         loading: () => const LoadingWidget(),
-        error: (e, _) => AppErrorWidget(message: e.toString()),
-        data: (list) {
-          if (list.isEmpty) {
-            return const EmptyStateWidget(
-              icon: Icons.notifications_none,
-              title: '目前沒有通知',
-              subtitle: '被提及或指派任務時會出現在這裡',
-            );
-          }
-          return RefreshIndicator(
-            onRefresh: () async {
-              ref.invalidate(notificationsListProvider);
-              await ref.read(notificationsListProvider.future);
-            },
-            child: ListView.separated(
-              itemCount: list.length,
-              separatorBuilder: (_, __) => const Divider(height: 1),
-              itemBuilder: (context, index) {
-                final n = list[index] as Map<String, dynamic>;
-                final read = n['read'] == true;
-                final createdAt = DateTime.tryParse(n['createdAt']?.toString() ?? '');
-                return ListTile(
-                  leading: CircleAvatar(
-                    backgroundColor: _typeColor(n['type'] as String?),
-                    child: Icon(_typeIcon(n['type'] as String?), color: Colors.white, size: 20),
-                  ),
-                  title: Text(
-                    n['title'] as String? ?? '',
-                    style: TextStyle(fontWeight: read ? FontWeight.normal : FontWeight.w600),
-                  ),
-                  subtitle: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if ((n['content'] as String?)?.isNotEmpty == true)
-                        Text(n['content'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
-                      if (createdAt != null)
-                        Text(
-                          timeago.format(createdAt, locale: 'zh_TW'),
-                          style: TextStyle(fontSize: OideaFontSize.size11, color: Colors.grey.shade500),
-                        ),
-                    ],
-                  ),
-                  trailing: read
-                      ? null
-                      : const CircleAvatar(radius: 4, backgroundColor: Colors.blue),
-                  onTap: () async {
-                    if (!read) {
-                      await ref.read(apiClientProvider).markNotificationRead(n['id'] as String);
-                      ref.invalidate(notificationsListProvider);
-                      ref.invalidate(unreadNotificationCountProvider);
-                    }
-                  },
-                );
-              },
-            ),
-          );
-        },
+        error: (e, _) => AppErrorWidget(
+          message: apiErrorMessage(e, fallback: '通知載入失敗，請稍後再試'),
+          onRetry: () => ref.invalidate(notificationsListProvider),
+        ),
+        data: (list) => list.isEmpty
+            ? const EmptyStateWidget(
+                icon: Icons.notifications_none,
+                title: '目前沒有通知',
+                subtitle: '有人提到你、回覆你的討論串或指派任務給你時，會出現在這裡',
+              )
+            : RefreshIndicator(
+                onRefresh: () => ref.refresh(notificationsListProvider.future),
+                child: ListView.separated(
+                  itemCount: list.length,
+                  separatorBuilder: (_, __) => const Divider(height: 1),
+                  itemBuilder: (context, i) => _Row(list[i], onTap: () => _open(context, list[i])),
+                ),
+              ),
       ),
     );
   }
+}
 
-  Color _typeColor(String? type) {
-    switch (type) {
-      case 'mention':
-        return Colors.blue;
-      case 'task_assigned':
-        return Colors.orange;
-      case 'meeting_invite':
-        return Colors.purple;
-      default:
-        return Colors.grey;
-    }
-  }
+class _Row extends StatelessWidget {
+  const _Row(this.notification, {required this.onTap});
 
-  IconData _typeIcon(String? type) {
-    switch (type) {
-      case 'mention':
-        return Icons.alternate_email;
-      case 'task_assigned':
-        return Icons.assignment_ind;
-      case 'meeting_invite':
-        return Icons.event;
-      default:
-        return Icons.notifications;
-    }
+  final AppNotification notification;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final n = notification;
+    final (icon, color) = switch (n.type) {
+      'mention' => (Icons.alternate_email, OideaTokens.accent),
+      'thread_reply' => (Icons.forum_outlined, OideaTokens.accent),
+      'task_assigned' => (Icons.assignment_ind, Colors.orange),
+      'meeting_invite' => (Icons.event, Colors.purple),
+      _ => (Icons.notifications, Colors.grey),
+    };
+    final content = n.content;
+    final muted = OideaType.caption.copyWith(color: context.mutedText);
+    return ListTile(
+      leading: ExcludeSemantics(
+        child: CircleAvatar(backgroundColor: color, child: Icon(icon, color: Colors.white, size: OideaSize.iconMd)),
+      ),
+      title: Text(n.title, style: OideaType.body.copyWith(fontWeight: n.read ? FontWeight.w400 : FontWeight.w600)),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (content != null)
+            Text(plainMentions(content), maxLines: 2, overflow: TextOverflow.ellipsis, style: OideaType.bodySm),
+          if (n.createdAt != null) Text(formatDayAndTime(n.createdAt!), style: muted),
+        ],
+      ),
+      trailing: n.read
+          ? null
+          : Semantics(label: '未讀', child: const CircleAvatar(radius: 4, backgroundColor: OideaTokens.accent)),
+      onTap: onTap,
+    );
   }
 }

@@ -1,15 +1,18 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/config/feature_flags.dart';
 import '../../../../core/theme/app_theme.dart';
 
 // ─── Hero Panels ─────────────────────────────────────────────────────────────
 
 /// Full-height hero panel for wide (desktop/tablet) layout.
-class AuthHeroPanel extends StatelessWidget {
+class AuthHeroPanel extends ConsumerWidget {
   const AuthHeroPanel({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final meetings = ref.watch(meetingsEnabledProvider);
     return Container(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
@@ -67,13 +70,16 @@ class AuthHeroPanel extends StatelessWidget {
                   ),
                   const SizedBox(height: OideaSpace.space3),
                   Text(
-                    '整合通訊、專案管理、\n會議排程與白板協作的\n全方位工作平台。',
+                    meetings ? '整合通訊、專案管理、\n會議排程與白板協作的\n全方位工作平台。' : '整合通訊、專案管理\n與白板協作的\n全方位工作平台。',
                     style: OideaType.bodyLg.copyWith(
                       color: Colors.white.withValues(alpha: 0.82),
                     ),
                   ),
                   const SizedBox(height: OideaSpace.space12),
-                  ..._features.map((f) => _FeatureRow(icon: f.$1, label: f.$2)),
+                  const _FeatureRow(icon: Icons.chat_bubble_outline_rounded, label: '頻道、私訊與討論串'),
+                  const _FeatureRow(icon: Icons.dashboard_customize_outlined, label: '拖曳看板專案管理'),
+                  if (meetings) const _FeatureRow(icon: Icons.videocam_outlined, label: '會議排程與視訊通話'),
+                  const _FeatureRow(icon: Icons.draw_outlined, label: '無限白板即時協作'),
                 ],
               ),
             ),
@@ -83,13 +89,6 @@ class AuthHeroPanel extends StatelessWidget {
     );
   }
 }
-
-const _features = [
-  (Icons.chat_bubble_outline_rounded, '即時訊息、Thread 討論串'),
-  (Icons.dashboard_customize_outlined, '拖曳看板專案管理'),
-  (Icons.videocam_outlined, '會議排程與視訊通話'),
-  (Icons.draw_outlined, '無限白板即時協作'),
-];
 
 class _FeatureRow extends StatelessWidget {
   final IconData icon;
