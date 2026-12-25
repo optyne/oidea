@@ -173,6 +173,25 @@ describePg('檔案', (prisma) => {
       expect((await rowOf(own)).deletedAt).toBeNull();
     });
 
+    it('別的工作空間的檔案不會混進來，兩邊都是成員也一樣；不是那邊的成員，知道 id 也拿不到', async () => {
+      const other = (await seedWorkspace(prisma, ['stranger'])).workspaceId;
+      await prisma.workspaceMember.create({ data: { workspaceId: other, userId: u.amy } });
+      const target = { workspaceId: other, folderPath: `${tag}-other` };
+      const foreign = await add(u.amy, target, { name: `${tag} other.txt` });
+      for (const path of [
+        `/files/workspace/${ws}`,
+        `/files/workspace/${ws}/browse?search=${tag}`,
+        `/files/workspace/${ws}/folders`,
+        `/search?workspaceId=${ws}&q=${tag}&limit=20`,
+      ]) {
+        const { status, bytes } = await app.call(u.amy, 'GET', path);
+        const folders = ['library', 'other'].map((name) => bytes.toString().includes(`${tag}-${name}`));
+        expect([path, status, folders]).toEqual([path, 200, [true, false]]);
+      }
+      expect((await app.call(u.amy, 'GET', `/files/${foreign.id}`)).status).toBe(200);
+      expect((await app.call(u.carl, 'GET', `/files/${foreign.id}`)).status).toBe(403);
+    });
+
     it('除了看簽章的內容接口，沒登入一律 401', async () => {
       for (const [method, path] of [
         ['GET', `/files/${files.library}`],

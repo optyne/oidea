@@ -2,7 +2,6 @@ import { createServer, get as httpGet } from 'http';
 import type { AddressInfo } from 'net';
 import { pipeline, Readable } from 'stream';
 import { Logger } from '@nestjs/common';
-import { AllExceptionsFilter } from '../common/http-exception.filter';
 import { filePathOf } from '../storage/file-presenter';
 import type { StoredObject } from '../storage/storage.service';
 import { UrlSigner } from '../storage/url-signer';
@@ -229,7 +228,7 @@ describe('GET /files/:id/content', () => {
         ),
       );
     const open = (path: string) => httpGet({ host: '127.0.0.1', port: app.port, path: `/api${path}` });
-    let filter: jest.SpyInstance;
+    let error: jest.SpyInstance;
     let warn: jest.SpyInstance;
     beforeAll(() => new Promise<void>((resolve) => source.listen(0, '127.0.0.1', resolve)));
     afterAll(() => {
@@ -237,12 +236,12 @@ describe('GET /files/:id/content', () => {
       source.close();
     });
     beforeEach(() => {
-      filter = jest.spyOn(AllExceptionsFilter.prototype, 'catch');
+      error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
       warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     });
-    // 斷線之後後端照常服務，也沒有錯誤跑到「標頭已經送出」的錯誤處理
+    // 斷線之後後端照常服務；錯誤也沒有往上丟給共用的錯誤處理（標頭已經送出，那裡再回一次會出錯，還會記成 500）
     afterEach(async () => {
-      expect(filter).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
       jest.restoreAllMocks();
       expect((await app.call(null, 'GET', addFile('after')))?.status).toBe(200);
     });

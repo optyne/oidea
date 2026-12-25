@@ -76,8 +76,11 @@ describePg('全域搜尋', (prisma) => {
     expect(await namesFor(u[who], tag)).toEqual(expected);
   });
 
-  it.each(['leaver', 'outsider'] as const)('%s 不是工作空間成員 → 403', async (who) => {
-    expect((await app.call(u[who], 'GET', `/search?workspaceId=${ws}&q=${tag}`)).status).toBe(403);
+  it.each(['leaver', 'outsider'] as const)('%s 不是工作空間成員 → 403，只搜其中一類也一樣', async (who) => {
+    for (const types of ['', 'messages', 'tasks', 'pages', 'files']) {
+      const { status } = await app.call(u[who], 'GET', `/search?workspaceId=${ws}&q=${tag}&types=${types}`);
+      expect([types, status]).toEqual([types, 403]);
+    }
   });
 
   it('別的工作空間的訊息不會混進來，兩邊都是成員也一樣', async () => {

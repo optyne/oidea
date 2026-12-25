@@ -29,6 +29,7 @@ class PingController {
  * 不同來源 IP 用 X-Forwarded-For 模擬，跟正式環境在反向代理後面一樣。
  */
 describe('速率限制：登入的人各算各的，其他按 IP', () => {
+  jest.setTimeout(30_000); // 有的測試要真的送出幾百個請求，機器忙的時候會超過預設的 5 秒
   let app: NestExpressApplication;
   let base: string;
   const jwt = new JwtService({ secret: 'test-secret' });

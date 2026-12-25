@@ -78,9 +78,13 @@ describePg('任務附件', (prisma) => {
   });
 
   it('在私人頻道裡的附件，頻道外的人看不到；工作空間外的人一個都看不到', async () => {
-    const attachments = async (as: string) => (await app.call(as, 'GET', `/tasks/${taskId}`)).body.files ?? [];
-    expect(await attachments(u.carl)).toEqual([files.open, files.legacy]);
-    expect(await attachments(u.boss)).toEqual([files.open, files.legacy]);
-    expect(await attachments(u.outsider)).toEqual([]);
+    const attachments = async (as: string) => {
+      const { status, body } = await app.call(as, 'GET', `/tasks/${taskId}`);
+      return [status, body.files];
+    };
+    expect(await attachments(u.carl)).toEqual([200, [files.open, files.legacy]]);
+    expect(await attachments(u.boss)).toEqual([200, [files.open, files.legacy]]);
+    // 任務本身目前沒有權限檢查（誰都打得開），所以附件要自己擋
+    expect(await attachments(u.outsider)).toEqual([200, []]);
   });
 });
