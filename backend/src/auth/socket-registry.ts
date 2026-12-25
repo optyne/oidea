@@ -15,21 +15,30 @@ export interface DisconnectableSocket {
 @Injectable()
 export class SocketRegistry {
   private readonly byUser = new Map<string, Set<DisconnectableSocket>>();
+  private readonly listeners: Array<(userId: string, connected: boolean) => void> = [];
+
+  /** 某人的第一條連線建立（true）、最後一條連線斷掉（false）時通知；中間的增減不通知。 */
+  onTransition(listener: (userId: string, connected: boolean) => void): void {
+    this.listeners.push(listener);
+  }
 
   add(userId: string, socket: DisconnectableSocket): void {
-    let set = this.byUser.get(userId);
-    if (!set) {
-      set = new Set();
-      this.byUser.set(userId, set);
+    const set = this.byUser.get(userId);
+    if (set) {
+      set.add(socket);
+      return;
     }
-    set.add(socket);
+    this.byUser.set(userId, new Set([socket]));
+    this.notify(userId, true);
   }
 
   remove(userId: string, socket: DisconnectableSocket): void {
     const set = this.byUser.get(userId);
     if (!set) return;
     set.delete(socket);
-    if (set.size === 0) this.byUser.delete(userId);
+    if (set.size > 0) return;
+    this.byUser.delete(userId);
+    this.notify(userId, false);
   }
 
   count(userId: string): number {
@@ -43,6 +52,11 @@ export class SocketRegistry {
     const sockets = [...set];
     this.byUser.delete(userId);
     for (const s of sockets) s.disconnect(true);
+    this.notify(userId, false);
     return sockets.length;
+  }
+
+  private notify(userId: string, connected: boolean): void {
+    for (const listener of this.listeners) listener(userId, connected);
   }
 }

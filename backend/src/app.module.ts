@@ -33,6 +33,7 @@ import { SpreadsheetsModule } from './spreadsheets/spreadsheets.module';
 import { AiModule } from './ai/ai.module';
 import { CompanyModule } from './company/company.module';
 import { EmployeesModule } from './employees/employees.module';
+import { RealtimeModule } from './realtime/realtime.module';
 
 @Module({
   imports: [
@@ -50,6 +51,7 @@ import { EmployeesModule } from './employees/employees.module';
     EmployeesModule,
     HealthModule,
     AuthModule,
+    RealtimeModule,
     UsersModule,
     WorkspacesModule,
     ChannelsModule,
