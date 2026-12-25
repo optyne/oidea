@@ -9,6 +9,7 @@ import {
   IsDateString,
 } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
+import { SENDABLE_TYPES } from '../../messages/message-draft';
 
 /**
  * C-17：排程訊息建立。
@@ -29,9 +30,9 @@ export class CreateScheduledMessageDto {
   @IsString({ each: true })
   channelIds: string[];
 
-  @ApiProperty({ required: false, enum: ['text', 'image', 'file', 'system'] })
+  @ApiProperty({ required: false, enum: SENDABLE_TYPES })
   @IsOptional()
-  @IsIn(['text', 'image', 'file', 'system'])
+  @IsIn(SENDABLE_TYPES)
   type?: string;
 
   @ApiProperty({ required: false })

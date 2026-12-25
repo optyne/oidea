@@ -459,6 +459,8 @@ export class EmployeeAdminService {
     const userId = outcome.userId;
     let disconnectedSockets = 0;
     if (userId) {
+      // 立刻斷線：他已經不在工作空間裡，還開著的連線不能再收到任何訊息
+      disconnectedSockets = this.sockets.disconnectUser(userId);
       // commit 之後再撤銷一次：撈出交易途中才 commit 的 refresh token 換發與新建的 bot
       outcome.stats.revokedRefreshTokens += await this.refreshTokens.revokeAllForUser(userId);
       outcome.stats.revokedBots += (
@@ -471,7 +473,8 @@ export class EmployeeAdminService {
       if (!(await this.userStatus.markDisabled(userId))) {
         this.logger.error(`terminate: could not mark user ${userId} disabled in cache; DB is disabled, cache may lag ≤30s`);
       }
-      disconnectedSockets = this.sockets.disconnectUser(userId);
+      // 標成停用之前還連得上來，所以再斷一次
+      disconnectedSockets += this.sockets.disconnectUser(userId);
       // commit 之後再清一次（review S3）：沒拿 user 鎖的寫入路徑若在交易途中加了成員資格，這裡收掉
       Object.assign(outcome.stats, await this.sweepAfterTermination(userId, outcome.stats));
     }

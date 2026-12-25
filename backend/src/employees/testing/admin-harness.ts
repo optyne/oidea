@@ -9,8 +9,13 @@ import * as bcrypt from 'bcrypt';
 import { SsoHarness, COMPANY_WS } from '../../auth/oidc/testing/sso-harness';
 import { FakeIdp } from '../../auth/oidc/testing/fake-idp';
 import { WsAuthService } from '../../auth/ws-auth';
+import { ChannelAccessService } from '../../channels/channel-access.service';
+import { DefaultChannelService } from '../../channels/default-channel.service';
+import { MessagePresenter } from '../../messages/message-presenter';
+import { MessageWriterService } from '../../messages/message-writer.service';
 import { MessagesGateway } from '../../messages/messages.gateway';
 import { MessagesService } from '../../messages/messages.service';
+import { realtimeStubs } from '../../realtime/testing/realtime-stubs';
 import { WorkspacesService } from '../../workspaces/workspaces.service';
 import { BotSelfController, WorkspaceBotsController } from '../../bots/bots.controller';
 import { BotsService } from '../../bots/bots.service';
@@ -66,7 +71,13 @@ export class AdminHarness extends SsoHarness {
       WsAuthService,
       // 離職跟移交 owner 的併發測試直接呼叫（H2 review S3）
       WorkspacesService,
+      // 聊天的資料表不在 FakeAdminPrisma 裡；這裡只驗後台、bot 登入與斷線
+      ChannelAccessService,
       { provide: MessagesService, useValue: {} },
+      { provide: MessageWriterService, useValue: {} },
+      { provide: MessagePresenter, useValue: {} },
+      { provide: DefaultChannelService, useValue: { ensureForUser: async () => undefined } },
+      ...realtimeStubs(),
     ];
   }
 

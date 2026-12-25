@@ -4,8 +4,8 @@ import { randomBytes } from 'crypto';
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
-import { MessagesGateway } from '../messages/messages.gateway';
-import { NotificationsService } from '../notifications/notifications.service';
+import { MAX_CONTENT_LENGTH } from '../messages/message-draft';
+import { MessageWriterService } from '../messages/message-writer.service';
 
 /**
  * Oidea AI assistant — chat 中 @ai 會觸發。
@@ -35,8 +35,7 @@ export class AiService implements OnModuleInit {
     private readonly config: ConfigService,
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
-    private readonly messagesGateway: MessagesGateway,
-    private readonly notifications: NotificationsService,
+    private readonly writer: MessageWriterService,
   ) {
     this.enabled = this.config.get<string>('AI_ENABLED', 'true') !== 'false';
     this.model = this.config.get<string>('AI_MODEL', '');
@@ -192,20 +191,8 @@ export class AiService implements OnModuleInit {
   private async postBotMessage(channelId: string, content: string) {
     if (!this.botUserId) return;
 
-    // Bot 不一定是頻道成員；直接寫 Message 即可（不強制 channelMember）
-    const message = await this.prisma.message.create({
-      data: {
-        channelId,
-        senderId: this.botUserId,
-        type: 'text',
-        content,
-      },
-      include: {
-        sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-        reactions: true,
-        _count: { select: { replies: true } },
-      },
-    });
-    this.messagesGateway.emitNewMessage(channelId, message);
+    // 模型的回答可能超過一則訊息的上限；截短好過整則送不出去
+    const text = Array.from(content).slice(0, MAX_CONTENT_LENGTH).join('');
+    await this.writer.sendAsAssistant(this.botUserId, channelId, text);
   }
 }

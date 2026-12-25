@@ -13,8 +13,11 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { ChannelAccessService } from '../channels/channel-access.service';
 import { PrismaService } from '../common/prisma.service';
-import { MessagesGateway } from '../messages/messages.gateway';
+import { MessagePresenter, messageSelect } from '../messages/message-presenter';
+import { MessageWriterService } from '../messages/message-writer.service';
+import { limitParam, textParam, timeParam } from '../messages/page-params';
 import { BotAuthGuard } from './bot-auth.guard';
 import { BotsService } from './bots.service';
 
@@ -67,7 +70,9 @@ export class BotSelfController {
   constructor(
     private readonly bots: BotsService,
     private readonly prisma: PrismaService,
-    private readonly messagesGateway: MessagesGateway,
+    private readonly access: ChannelAccessService,
+    private readonly writer: MessageWriterService,
+    private readonly presenter: MessagePresenter,
   ) {}
 
   @Get('me')
@@ -100,21 +105,14 @@ export class BotSelfController {
   ) {
     await this.assertBotInChannel(req.bot.userId, channelId);
 
-    const take = Math.min(Math.max(parseInt(limit ?? '50', 10) || 50, 1), 200);
-    const where: any = { channelId, deletedAt: null };
-    if (after) {
-      const d = new Date(after);
-      if (!isNaN(d.getTime())) where.createdAt = { gt: d };
-    }
+    const since = timeParam(after);
     const rows = await this.prisma.message.findMany({
-      where,
-      include: {
-        sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-      },
-      orderBy: { createdAt: 'asc' },
-      take,
+      where: { channelId, deletedAt: null, ...(since && { createdAt: { gt: since } }) },
+      select: messageSelect,
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: limitParam(limit, 50, 200),
     });
-    return rows;
+    return rows.map((row) => this.presenter.toDto(row));
   }
 
   @Post('messages')
@@ -123,37 +121,30 @@ export class BotSelfController {
     @Req() req: any,
     @Body() body: { channelId: string; content: string; parentId?: string; metadata?: any },
   ) {
-    if (!body?.channelId) throw new NotFoundException('channelId 必填');
-    const content = (body.content ?? '').toString();
+    // body 沒有 DTO，型別不可信
+    const channelId = textParam(body?.channelId);
+    if (!channelId) throw new NotFoundException('channelId 必填');
+    const content = String(body.content ?? '');
     if (!content.trim()) throw new NotFoundException('content 不能為空');
 
-    await this.assertBotInChannel(req.bot.userId, body.channelId);
-
-    const message = await this.prisma.message.create({
-      data: {
-        channelId: body.channelId,
-        senderId: req.bot.userId,
-        parentId: body.parentId,
-        type: 'text',
-        content,
-        metadata: body.metadata,
-      },
-      include: {
-        sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-        reactions: true,
-        _count: { select: { replies: true } },
-      },
+    await this.assertBotInChannel(req.bot.userId, channelId);
+    const { message } = await this.writer.send(req.bot.userId, channelId, {
+      content,
+      parentId: textParam(body.parentId),
+      metadata: body.metadata,
     });
-    this.messagesGateway.emitNewMessage(body.channelId, message);
     return message;
   }
 
+  /** 跟一般人相同的發言規則；錯誤說明改成告訴 bot 的主人該怎麼處理。 */
   private async assertBotInChannel(botUserId: string, channelId: string) {
-    const m = await this.prisma.channelMember.findUnique({
-      where: { channelId_userId: { channelId, userId: botUserId } },
-    });
-    if (!m) {
-      throw new ForbiddenException('Bot 不是此頻道成員；請管理員手動加入');
+    try {
+      await this.access.assertCanPost(botUserId, channelId);
+    } catch (err) {
+      if (err instanceof ForbiddenException) {
+        throw new ForbiddenException('Bot 不是此頻道成員；請管理員手動加入');
+      }
+      throw err;
     }
   }
 }

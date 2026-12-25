@@ -10,6 +10,9 @@ import { CreateWorkspaceDto } from './dto/create-workspace.dto';
 import { UpdateWorkspaceDto } from './dto/update-workspace.dto';
 import { COMPANY_REMOVE_FORBIDDEN, CompanyService } from '../company/company.service';
 import { LOCKED_TX_OPTIONS, lockUser } from '../common/identity-lock';
+import { ChannelAccessService } from '../channels/channel-access.service';
+import { PresenceService } from '../realtime/presence.service';
+import { RealtimeService } from '../realtime/realtime.service';
 
 /** 看得到 `pendingOwnerEmail`（待移交 owner 的 email）的角色：能管 owner 的人（H2 review S4）。 */
 const PENDING_OWNER_VISIBLE_ROLES = new Set(['owner', 'admin']);
@@ -32,6 +35,9 @@ export class WorkspacesService {
   constructor(
     private prisma: PrismaService,
     private company: CompanyService,
+    private channelAccess: ChannelAccessService,
+    private realtime: RealtimeService,
+    private presence: PresenceService,
   ) {}
 
   async create(userId: string, dto: CreateWorkspaceDto) {
@@ -63,7 +69,9 @@ export class WorkspacesService {
           members: { some: { userId } },
         },
         include: {
-          _count: { select: { members: true, channels: true, projects: true } },
+          _count: {
+            select: { members: true, channels: { where: this.channelAccess.readableWhere(userId) }, projects: true },
+          },
         },
         orderBy: { createdAt: 'desc' },
       }),
@@ -90,7 +98,8 @@ export class WorkspacesService {
             },
           },
         },
-        channels: { where: { deletedAt: null } },
+        // 只列自己看得到的：別人的私人頻道與私訊，連名稱都不能出現
+        channels: { where: this.channelAccess.readableWhere(userId) },
         _count: { select: { projects: true } },
       },
     });
@@ -138,13 +147,15 @@ export class WorkspacesService {
     if (existing) throw new ForbiddenException('使用者已是成員');
 
     // 停用（離職）的人不能被加進工作空間；跟離職排隊（H2 review S3）
-    return this.prisma.$transaction(async (tx: any) => {
+    const member = await this.prisma.$transaction(async (tx: any) => {
       await lockUser(tx, targetUserId);
       await this.assertActiveUser(tx, targetUserId, '使用者已停用，不能加入工作空間', true);
       return tx.workspaceMember.create({
         data: { workspaceId, userId: targetUserId, role },
       });
     }, LOCKED_TX_OPTIONS);
+    await this.realtime.sync([targetUserId]);
+    return member;
   }
 
   /**
@@ -191,6 +202,7 @@ export class WorkspacesService {
         },
       });
     }, LOCKED_TX_OPTIONS);
+    await this.realtime.sync([target.id]);
     return member;
   }
 
@@ -202,9 +214,25 @@ export class WorkspacesService {
     if (target.role === 'owner') {
       await this.assertOwnerMayLoseRole(actorRole, workspaceId, targetUserId, '移除');
     }
-    return this.prisma.workspaceMember.delete({
+    const channels = await this.prisma.channel.findMany({
+      where: { workspaceId, deletedAt: null, members: { some: { userId: targetUserId } } },
+      select: { id: true },
+    });
+    const removed = await this.prisma.workspaceMember.delete({
       where: { workspaceId_userId: { workspaceId, userId: targetUserId } },
     });
+    // 還開著的連線立刻收不到這個工作空間的任何事件
+    this.realtime.evictFromWorkspace(
+      targetUserId,
+      workspaceId,
+      channels.map((c) => c.id),
+    );
+    for (const { id } of channels) {
+      this.realtime.toUser(targetUserId, 'channelRemoved', { channelId: id, reason: 'removed' });
+    }
+    // 上面的清單是刪除前查的；照刪除後的狀態再對一次，補上中間才加入的頻道
+    await this.realtime.sync([targetUserId]);
+    return removed;
   }
 
   async updateMemberRole(userId: string, workspaceId: string, targetUserId: string, role: string) {
@@ -334,8 +362,9 @@ export class WorkspacesService {
     });
     if (!self) throw new ForbiddenException('非此工作空間成員');
 
-    return this.prisma.workspaceMember.findMany({
-      where: { workspaceId },
+    // 不列停用的帳號；管理頁用的是員工管理那組接口
+    const members = await this.prisma.workspaceMember.findMany({
+      where: { workspaceId, user: { disabledAt: null, deletedAt: null } },
       include: {
         user: {
           select: { id: true, username: true, displayName: true, avatarUrl: true, email: true },
@@ -343,6 +372,7 @@ export class WorkspacesService {
       },
       orderBy: { joinedAt: 'asc' },
     });
+    return members.map((member) => ({ ...member, online: this.presence.isOnline(member.userId) }));
   }
 
   // ─────────── helpers ───────────

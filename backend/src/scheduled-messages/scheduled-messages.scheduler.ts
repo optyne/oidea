@@ -46,7 +46,8 @@ export class ScheduledMessagesScheduler {
       try {
         const result = await this.messages.broadcast(record.createdBy, {
           channelIds: record.channelIds,
-          type: record.type,
+          // 以前可以排「系統訊息」；現在只有後端自己能發，舊的排程改用一般訊息送出
+          type: record.type === 'system' ? 'text' : record.type,
           content: record.content ?? undefined,
           metadata: record.metadata ?? undefined,
         });

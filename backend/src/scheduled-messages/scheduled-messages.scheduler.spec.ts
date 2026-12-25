@@ -98,6 +98,13 @@ describe('ScheduledMessagesScheduler (C-17)', () => {
     );
   });
 
+  it('以前排的「系統訊息」改用一般訊息送出（system 只有後端自己能發）', async () => {
+    scheduled.findDue.mockResolvedValue([due({ type: 'system' }), due({ type: 'file' })]);
+    messages.broadcast.mockResolvedValue({ broadcastId: 'b', messages: [] });
+    await scheduler.pollAndFire(NOW);
+    expect(messages.broadcast.mock.calls.map(([, dto]) => dto.type)).toEqual(['text', 'file']);
+  });
+
   it('H2 review S2: 作者已停用（離職）→ 不代發，markFailed(author_disabled)', async () => {
     scheduled.findDue.mockResolvedValue([
       due({ id: 'sm-gone', creator: { disabledAt: new Date('2026-10-01T00:00:00Z'), deletedAt: null } }),

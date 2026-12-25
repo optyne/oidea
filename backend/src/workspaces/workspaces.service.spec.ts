@@ -1,8 +1,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { WorkspacesService } from './workspaces.service';
+import { ChannelAccessService } from '../channels/channel-access.service';
 import { PrismaService } from '../common/prisma.service';
 import { CompanyService } from '../company/company.service';
+import { realtimeStubs } from '../realtime/testing/realtime-stubs';
 
 /**
  * In-memory fake of the Prisma calls WorkspacesService makes, so tests read like
@@ -81,11 +83,21 @@ function buildWorkspacePrisma(
         return id ? users[id] : null;
       }),
     },
+    /** Channels the member was in; room eviction is covered by workspaces.pg.spec.ts. */
+    channel: { findMany: jest.fn(async () => []) },
     $transaction: jest.fn(async (arg: any) => (typeof arg === 'function' ? arg(prisma) : Promise.all(arg))),
     $executeRaw: jest.fn(async () => 1),
   };
   return prisma;
 }
+
+const providersWith = (prisma: unknown) => [
+  WorkspacesService,
+  CompanyService,
+  ChannelAccessService,
+  { provide: PrismaService, useValue: prisma },
+  ...realtimeStubs(),
+];
 
 describe('WorkspacesService — characterization (happy paths)', () => {
   let service: WorkspacesService;
@@ -94,7 +106,7 @@ describe('WorkspacesService — characterization (happy paths)', () => {
   const build = async (members: Record<string, string>, users: Record<string, any> = {}) => {
     prisma = buildWorkspacePrisma(members, 'u-owner', users);
     const module: TestingModule = await Test.createTestingModule({
-      providers: [WorkspacesService, CompanyService, { provide: PrismaService, useValue: prisma }],
+      providers: providersWith(prisma),
     }).compile();
     service = module.get(WorkspacesService);
   };
@@ -180,7 +192,7 @@ describe('WorkspacesService — H0 roles & owner rules', () => {
   const build = async (members: Record<string, string>, ownerId = 'u-owner') => {
     prisma = buildWorkspacePrisma(members, ownerId);
     const module: TestingModule = await Test.createTestingModule({
-      providers: [WorkspacesService, CompanyService, { provide: PrismaService, useValue: prisma }],
+      providers: providersWith(prisma),
     }).compile();
     service = module.get(WorkspacesService);
   };
@@ -434,7 +446,7 @@ describe('WorkspacesService — H2 review S3/S4', () => {
         .map(([userId, role]) => ({ workspaceId: 'ws-1', userId, role })),
     );
     const module: TestingModule = await Test.createTestingModule({
-      providers: [WorkspacesService, CompanyService, { provide: PrismaService, useValue: prisma }],
+      providers: providersWith(prisma),
     }).compile();
     service = module.get(WorkspacesService);
   });

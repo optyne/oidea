@@ -157,11 +157,20 @@ describe('ScheduledMessagesService (C-17)', () => {
       await service.create(USER_ID, {
         workspaceId: WS_ID,
         channelIds: ['c-1', 'c-1', 'c-1'],
+        content: 'hi',
         sendAt: futureIso(),
       });
       expect(prisma.scheduledMessage.create).toHaveBeenCalledWith({
         data: expect.objectContaining({ channelIds: ['c-1'] }),
       });
+    });
+
+    it('沒有內容 → 建立時就擋下，不等到發送時才失敗', async () => {
+      asMember();
+      prisma.channel.findMany.mockResolvedValue([goodChannel('c-1')]);
+      const draft = { workspaceId: WS_ID, channelIds: ['c-1'], content: '  ', sendAt: futureIso() };
+      await expect(service.create(USER_ID, draft)).rejects.toMatchObject({ response: { code: 'empty_message' } });
+      expect(prisma.scheduledMessage.create).not.toHaveBeenCalled();
     });
   });
 
@@ -184,6 +193,18 @@ describe('ScheduledMessagesService (C-17)', () => {
       await service.findByWorkspace(USER_ID, WS_ID, { includeHistory: true });
       const call = prisma.scheduledMessage.findMany.mock.calls[0][0];
       expect(call.where.status).toBeUndefined();
+    });
+
+    it('內容可能要發到私人頻道：列表與單筆都只給建立者', async () => {
+      asMember();
+      prisma.scheduledMessage.findMany.mockResolvedValue([]);
+      await service.findByWorkspace(USER_ID, WS_ID, { includeHistory: true });
+      expect(prisma.scheduledMessage.findMany.mock.calls[0][0].where).toMatchObject({ createdBy: USER_ID });
+
+      const record = { id: SMID, workspaceId: WS_ID, createdBy: OTHER, status: 'pending', deletedAt: null };
+      prisma.scheduledMessage.findUnique.mockResolvedValue(record);
+      await expect(service.findById(USER_ID, SMID)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(service.findById(OTHER, SMID)).resolves.toEqual(record);
     });
   });
 
