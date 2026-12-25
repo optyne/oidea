@@ -3,6 +3,7 @@ import { NotFoundException } from '@nestjs/common';
 import { TasksService } from './tasks.service';
 import { PrismaService } from '../common/prisma.service';
 import { AutomationEngine } from '../automation/automation.engine';
+import { FilesService } from '../files/files.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
 type PrismaMock = {
@@ -50,6 +51,7 @@ describe('TasksService — P-14 循環任務', () => {
         { provide: PrismaService, useValue: prisma },
         { provide: AutomationEngine, useValue: automation },
         { provide: NotificationsService, useValue: notifications },
+        { provide: FilesService, useValue: {} },
       ],
     }).compile();
     service = module.get(TasksService);
