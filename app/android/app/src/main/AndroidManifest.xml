@@ -1,4 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Flutter only adds this to debug and profile builds; without it a release APK cannot reach the server. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="oidea"
         android:name="${applicationName}"
