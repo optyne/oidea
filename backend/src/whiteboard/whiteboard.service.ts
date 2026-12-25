@@ -1,145 +1,102 @@
-import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../common/prisma.service';
+import { UrlSigner } from '../storage/url-signer';
 import { CreateWhiteboardDto } from './dto/create-whiteboard.dto';
-import * as Y from 'yjs';
+import { UpdateWhiteboardDto } from './dto/update-whiteboard.dto';
+import { thumbnailUrlOf } from './thumbnail-url';
 
+/** 回給前端的欄位；`data`（舊畫布的內容）是內部資料，不外流。 */
+const BOARD_FIELDS = {
+  id: true,
+  workspaceId: true,
+  projectId: true,
+  title: true,
+  description: true,
+  createdAt: true,
+  updatedAt: true,
+} as const;
+
+/** 白板全公司共用：同工作空間的人都看得到、改得到、刪得掉。每個方法都先檢查工作空間成員身分。 */
 @Injectable()
 export class WhiteboardService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly signer: UrlSigner,
+  ) {}
 
-  async create(userId: string, dto: CreateWhiteboardDto) {
+  /** 白板存在、沒被刪、而且這個人是工作空間成員。HTTP 與 socket 都用這一個檢查。 */
+  async assertAccess(userId: string, boardId: string): Promise<{ id: string; workspaceId: string }> {
+    const board = await this.prisma.whiteboard.findUnique({
+      where: { id: boardId, deletedAt: null },
+      select: { id: true, workspaceId: true },
+    });
+    if (!board) throw new NotFoundException('白板不存在');
+    await this.assertMember(userId, board.workspaceId);
+    return board;
+  }
+
+  async assertMember(userId: string, workspaceId: string): Promise<void> {
     const member = await this.prisma.workspaceMember.findUnique({
-      where: { workspaceId_userId: { workspaceId: dto.workspaceId, userId } },
+      where: { workspaceId_userId: { workspaceId, userId } },
+      select: { userId: true },
     });
     if (!member) throw new ForbiddenException('非此工作空間成員');
+  }
 
-    return this.prisma.whiteboard.create({
+  /** 建立白板，連同第一頁，打開就能畫。 */
+  async create(userId: string, dto: CreateWhiteboardDto) {
+    await this.assertMember(userId, dto.workspaceId);
+    const board = await this.prisma.whiteboard.create({
       data: {
         workspaceId: dto.workspaceId,
         projectId: dto.projectId,
         title: dto.title,
         description: dto.description,
-        isTemplate: dto.isTemplate || false,
-        data: {},
+        pages: { create: { position: 0, format: 'excalidraw' } },
       },
+      select: BOARD_FIELDS,
     });
+    return { ...board, pageCount: 1, thumbnailUrl: null };
   }
 
   async findByWorkspace(userId: string, workspaceId: string) {
-    const member = await this.prisma.workspaceMember.findUnique({
-      where: { workspaceId_userId: { workspaceId, userId } },
-    });
-    if (!member) throw new ForbiddenException('非此工作空間成員');
-
-    return this.prisma.whiteboard.findMany({
+    await this.assertMember(userId, workspaceId);
+    const boards = await this.prisma.whiteboard.findMany({
       where: { workspaceId, deletedAt: null, isTemplate: false },
-      include: {
-        _count: { select: { sessions: true } },
+      select: {
+        ...BOARD_FIELDS,
+        pages: {
+          where: { deletedAt: null },
+          orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
+          select: { id: true, thumbnailAt: true, thumbnailId: true },
+        },
       },
       orderBy: { updatedAt: 'desc' },
     });
+    return boards.map(({ pages, ...board }) => ({
+      ...board,
+      pageCount: pages.length,
+      thumbnailUrl: pages.length > 0 ? thumbnailUrlOf(this.signer, board.id, pages[0]) : null,
+    }));
   }
 
   async findById(userId: string, id: string) {
-    const board = await this.prisma.whiteboard.findUnique({
-      where: { id, deletedAt: null },
-    });
-    if (!board) throw new NotFoundException('白板不存在');
-    return board;
+    await this.assertAccess(userId, id);
+    return this.prisma.whiteboard.findUniqueOrThrow({ where: { id }, select: BOARD_FIELDS });
   }
 
-  async update(userId: string, id: string, dto: { title?: string; description?: string }) {
+  async update(userId: string, id: string, dto: UpdateWhiteboardDto) {
+    await this.assertAccess(userId, id);
     return this.prisma.whiteboard.update({
       where: { id },
       data: { title: dto.title, description: dto.description },
+      select: BOARD_FIELDS,
     });
   }
 
   async delete(userId: string, id: string) {
-    return this.prisma.whiteboard.update({
-      where: { id },
-      data: { deletedAt: new Date() },
-    });
-  }
-
-  async getState(boardId: string): Promise<Buffer> {
-    const board = await this.prisma.whiteboard.findUnique({ where: { id: boardId } });
-    if (!board) throw new NotFoundException('白板不存在');
-
-    const ydoc = new Y.Doc();
-    if (board.data) {
-      Y.applyUpdate(ydoc, Buffer.from(board.data as any));
-    }
-    return Buffer.from(Y.encodeStateAsUpdate(ydoc));
-  }
-
-  async saveState(boardId: string, update: Uint8Array) {
-    const board = await this.prisma.whiteboard.findUnique({ where: { id: boardId } });
-    if (!board) throw new NotFoundException('白板不存在');
-
-    const ydoc = new Y.Doc();
-    if (board.data) {
-      Y.applyUpdate(ydoc, Buffer.from(board.data as any));
-    }
-    Y.applyUpdate(ydoc, Buffer.from(update));
-
-    return this.prisma.whiteboard.update({
-      where: { id: boardId },
-      data: { data: Buffer.from(Y.encodeStateAsUpdate(ydoc)) as any },
-    });
-  }
-
-  /**
-   * 簡易 canvas 持久化：把前端當前的 items 陣列當成不透明 JSON 存進 `data` 欄位。
-   *
-   * 這條路徑**跳過 Yjs**（CRDT 仍留給未來做多人即時協作用）；現階段只要「關掉
-   * 白板再打開，畫的東西還在」。item 結構完全由前端定義，server 不解析。
-   */
-  async saveCanvas(userId: string, id: string, items: unknown[]) {
-    const board = await this.prisma.whiteboard.findUnique({ where: { id, deletedAt: null } });
-    if (!board) throw new NotFoundException('白板不存在');
-    const member = await this.prisma.workspaceMember.findUnique({
-      where: { workspaceId_userId: { workspaceId: board.workspaceId, userId } },
-    });
-    if (!member) throw new ForbiddenException('非此工作空間成員');
-
-    // 保留既有 Yjs buffer（若有），把 canvas items 放獨立 key
-    const existing =
-      board.data && typeof board.data === 'object' && !Array.isArray(board.data)
-        ? (board.data as Record<string, unknown>)
-        : {};
-
-    const nextData = {
-      ...existing,
-      canvasItems: items,
-      canvasSavedAt: new Date().toISOString(),
-    };
-
-    return this.prisma.whiteboard.update({
-      where: { id },
-      data: { data: nextData as any },
-      select: { id: true, updatedAt: true },
-    });
-  }
-
-  async getTemplates(workspaceId: string) {
-    return this.prisma.whiteboard.findMany({
-      where: { workspaceId, isTemplate: true, deletedAt: null },
-    });
-  }
-
-  async duplicateFromTemplate(userId: string, templateId: string, title: string) {
-    const template = await this.prisma.whiteboard.findUnique({
-      where: { id: templateId },
-    });
-    if (!template) throw new NotFoundException('範本不存在');
-
-    return this.prisma.whiteboard.create({
-      data: {
-        workspaceId: template.workspaceId,
-        title,
-        data: (template.data ?? {}) as any,
-      },
-    });
+    await this.assertAccess(userId, id);
+    await this.prisma.whiteboard.update({ where: { id }, data: { deletedAt: new Date() } });
+    return { id };
   }
 }

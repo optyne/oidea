@@ -1,0 +1,201 @@
+/* 畫布以外的畫面（載入中、提示、頁面選單）。在 Excalidraw 裡面時跟著它的顏色變數。 */
+.app {
+  --surface: var(--island-bg-color, #ffffff);
+  --text: var(--text-primary-color, #1b1b1f);
+  --hover: var(--button-hover-bg, #f1f0ff);
+  --line: var(--default-border-color, #e6e6ed);
+  --accent: var(--color-primary, #6965db);
+  --page: #ffffff;
+  height: 100%;
+  color: var(--text);
+  background: var(--page);
+  font-family: system-ui, 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif;
+  font-size: 14px;
+}
+
+.app[data-theme='dark'] {
+  --surface: var(--island-bg-color, #232329);
+  --text: var(--text-primary-color, #e3e3e8);
+  --hover: var(--button-hover-bg, #31303b);
+  --line: var(--default-border-color, #3d3d3d);
+  --accent: var(--color-primary, #a8a5ff);
+  --page: #121212;
+}
+
+.page-canvas {
+  position: relative;
+  height: 100%;
+}
+
+.notice,
+.page-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 24px;
+  box-sizing: border-box;
+  text-align: center;
+}
+
+/* 內容還沒拿到之前蓋住畫布，不要讓人以為白板是空的 */
+.page-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  background: var(--page);
+}
+
+.page-problem {
+  position: absolute;
+  top: 72px;
+  left: 50%;
+  z-index: 5;
+  max-width: min(480px, calc(100% - 32px));
+  padding: 8px 14px;
+  box-sizing: border-box;
+  transform: translateX(-50%);
+  border-radius: 8px;
+  background: #ffe3e3;
+  color: #8a1f1f;
+}
+
+.board-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+/* 手機版的工具列一整排都是工具，狀態與頁面放在它下面的左邊 */
+.board-bar.mobile {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+}
+
+.save-status,
+.page-menu > button {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.save-status::before {
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #40a35b;
+  content: '';
+}
+
+.save-status.saving::before {
+  background: #e0a100;
+}
+
+.save-status.offline::before {
+  background: #d9480f;
+}
+
+.page-menu {
+  position: relative;
+}
+
+.page-menu button {
+  font: inherit;
+  cursor: pointer;
+}
+
+.page-menu button:hover {
+  background: var(--hover);
+}
+
+.page-menu button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.page-menu-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 160px;
+  max-height: 60vh;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
+}
+
+.board-bar.mobile .page-menu-list {
+  right: auto;
+  left: 0;
+}
+
+.page-menu-list button {
+  min-height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.page-menu-list button[aria-checked='true'] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.page-menu-list .add {
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 6px 6px;
+}
+
+.handwriting {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  height: 100%;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.handwriting .board-bar {
+  align-self: flex-end;
+}
+
+.handwriting img {
+  max-width: 100%;
+  min-height: 0;
+  object-fit: contain;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+/* 說明視窗上方是 Excalidraw 自己的網站連結，公司內部用不到 */
+.excalidraw .HelpDialog__header {
+  display: none;
+}
+
+/* 素材庫的「瀏覽」會開外部網站，「發布」會把公司的圖送到外部的公開素材庫 */
+.excalidraw .library-menu-browse-button,
+.excalidraw .library-menu [data-testid='lib-dropdown--remove'] {
+  display: none;
+}
