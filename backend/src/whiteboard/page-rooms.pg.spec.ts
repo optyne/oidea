@@ -212,6 +212,32 @@ describePg('PageRooms（真的 Postgres）', (prisma) => {
     });
   });
 
+  it('改動送出後、後端還在確認身分時這個人就關掉視窗 → 那一筆照樣收下並寫進去', async () => {
+    const page = await newPage();
+    const { rooms, join } = makeRooms();
+    await join(page, 's1');
+    let confirm!: () => void;
+    const confirmed = new Promise<void>((resolve) => (confirm = resolve));
+    const update = rooms.update(page.pageId, 's1', [rect('last-words')], () => confirmed);
+    rooms.leave(page.pageId, 's1');
+    confirm();
+    await expect(update).resolves.toMatchObject({ newer: [], refused: [] });
+    await eventually(async () => expect(await idsInDb(page.pageId)).toEqual(['last-words']));
+  });
+
+  it('沒有加入這一頁、或已經離開的連線，不能送改動', async () => {
+    const page = await newPage();
+    const { rooms, join, update } = makeRooms();
+    await join(page, 's1');
+    await join(page, 's2', bob);
+    rooms.leave(page.pageId, 's2');
+    for (const socketId of ['s2', 'never-joined']) {
+      await expect(update(page.pageId, socketId, rect('x'))).rejects.toMatchObject({ status: 403 });
+    }
+    expect(await rooms.read(page.boardId, page.pageId)).toEqual([]);
+    await rooms.close();
+  });
+
   it('關機開始之後不再收新的改動（收了也來不及寫）', async () => {
     const page = await newPage();
     const { rooms, join, update } = makeRooms();

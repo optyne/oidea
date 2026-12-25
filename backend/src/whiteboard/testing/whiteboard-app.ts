@@ -1,5 +1,5 @@
 import { Readable } from 'stream';
-import { Global, Module, ServiceUnavailableException, ValidationPipe } from '@nestjs/common';
+import { Global, Module, OnModuleDestroy, ServiceUnavailableException, ValidationPipe } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
@@ -74,13 +74,20 @@ export async function startWhiteboardApp(prisma: PrismaClient, rooms: PageRoomsO
     { provide: WhiteboardRoomsConfig, useValue: rooms },
   ];
 
+  /** 關機時資料庫連線關掉的那一刻要做的檢查。正式環境的 PrismaModule 也是全域模組，之後就寫不進去了。 */
+  const lifecycle = { databaseClosing: async (): Promise<void> => undefined };
+
   @Global()
   @Module({
     imports: [PassportModule, JwtModule.register({ secret: SECRET })],
     providers: shared,
     exports: shared,
   })
-  class TestCoreModule {}
+  class TestCoreModule implements OnModuleDestroy {
+    async onModuleDestroy() {
+      await lifecycle.databaseClosing();
+    }
+  }
 
   const moduleRef = await Test.createTestingModule({
     imports: [
@@ -144,6 +151,18 @@ export async function startWhiteboardApp(prisma: PrismaClient, rooms: PageRoomsO
       return canvas;
     },
     closeSockets: () => Promise.all(sockets.splice(0).map((s) => s.close())),
+    /** 正常關機；`check` 在資料庫連線要關掉的那一刻執行，看該寫的是不是都寫進去了。 */
+    closeAndCheck: async (check: () => Promise<void>) => {
+      let result: Promise<void> | undefined;
+      lifecycle.databaseClosing = () => {
+        result = check();
+        // 檢查沒過也要把後端關完，否則連線留著，測試不會結束
+        return result.catch(() => undefined);
+      };
+      await app.close();
+      if (!result) throw new Error('shutdown never reached the database module');
+      await result;
+    },
   };
 }
 

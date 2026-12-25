@@ -217,10 +217,12 @@ describePg('白板多人同步（真的 socket.io 與 Postgres）', (prisma) => 
         await canvas.draw(rect('unsaved'));
         expect(await storedElements(prisma, pageId)).toEqual([]);
       }
-      await other.app.close();
-      for (const { pageId } of boards) {
-        expect((await storedElements(prisma, pageId)).map((el) => el.id)).toEqual(['unsaved']);
-      }
+      // 資料庫連線關掉之前就要寫完；等分頁斷線才寫會來不及
+      await other.closeAndCheck(async () => {
+        for (const { pageId } of boards) {
+          expect((await storedElements(prisma, pageId)).map((el) => el.id)).toEqual(['unsaved']);
+        }
+      });
     });
 
     it('PUT excalidraw 頁是合併：不會蓋掉別人剛畫的，也會馬上出現在別人的畫布', async () => {
