@@ -1,8 +1,11 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidea/core/network/api_client.dart';
 import 'package:oidea/features/whiteboard/presentation/pages/whiteboard_pages_page.dart';
+
+import 'support/whiteboard_fakes.dart';
 
 class _FakeApi extends Fake implements ApiClient {
   @override
@@ -47,6 +50,88 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.textContaining('還沒有頁面'), findsOneWidget);
+  });
+
+  group('管理頁面', () {
+    late FakeBoardApi api;
+    late BoardApp app;
+
+    Future<void> open(WidgetTester tester) async {
+      api = FakeBoardApi(
+        boards: [boardJson('b-1', title: '產品流程')],
+        pages: {
+          'b-1': [pageJson('p-1'), pageJson('p-2'), pageJson('p-3', format: 'pencilkit')],
+        },
+      );
+      app = BoardApp(api: api, at: '/whiteboard/canvas/b-1');
+      await app.pump(tester);
+      await tester.tap(find.byTooltip('管理頁面'));
+      await tester.pumpAndSettle();
+      expect(app.location, '/whiteboard/pages/b-1');
+    }
+
+    Future<void> menu(WidgetTester tester, int page, String item) async {
+      await tester.tap(find.byTooltip('更多').at(page - 1));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(item));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('從畫布進來；點一頁就打開那一頁', (tester) async {
+      await open(tester);
+      await tester.tap(find.text('第 2 頁'));
+      await tester.pumpAndSettle();
+      expect(app.location, '/whiteboard/excalidraw/b-1/p-2');
+      expect(app.canvas.last('init')['pageId'], 'p-2');
+    });
+
+    testWidgets('換順序：第一頁不能再往前、最後一頁不能再往後', (tester) async {
+      await open(tester);
+      await menu(tester, 1, '往前移');
+      expect(api.calls, isEmpty);
+      await tester.tap(find.text('產品流程'), warnIfMissed: false); // 選單還開著，點旁邊關掉
+      await tester.pumpAndSettle();
+      expect(find.text('往前移'), findsNothing);
+
+      await menu(tester, 1, '往後移');
+      expect(api.calls, ['reorder:b-1:p-2,p-1,p-3']);
+      await menu(tester, 3, '往前移');
+      expect(api.calls.last, 'reorder:b-1:p-2,p-3,p-1');
+    });
+
+    testWidgets('刪除一頁要先確認', (tester) async {
+      await open(tester);
+      await menu(tester, 2, '刪除此頁');
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(api.calls, isEmpty);
+
+      await menu(tester, 2, '刪除此頁');
+      await tester.tap(find.widgetWithText(FilledButton, '刪除'));
+      await tester.pumpAndSettle();
+      expect(api.calls, ['deletePage:b-1:p-2']);
+      expect(find.text('第 3 頁'), findsNothing);
+    });
+
+    testWidgets('新增一頁：直接打開；iPad 可以選手寫頁', (tester) async {
+      await open(tester);
+      await tester.tap(find.text('新增頁'));
+      await tester.pumpAndSettle();
+      expect(api.calls, ['addPage:b-1:excalidraw']);
+      expect(app.location, '/whiteboard/excalidraw/b-1/p-new');
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      fakePencilCanvas(tester);
+      app.router.go('/whiteboard/pages/b-1');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('新增頁'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('手寫頁'));
+      await tester.pumpAndSettle();
+      expect(api.calls.last, 'addPage:b-1:pencilkit');
+      expect(app.location, '/whiteboard/pencil/b-1/p-new');
+      debugDefaultTargetPlatformOverride = null;
+    });
   });
 }
 

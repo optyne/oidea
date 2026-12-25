@@ -1,21 +1,21 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:pencil_canvas/pencil_canvas.dart';
 
 import '../../../../core/network/api_client.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../providers/whiteboard_provider.dart';
 
-/// PencilKit 畫布頁（iOS/iPadOS 編輯；其他平台唯讀縮圖）。
+/// PencilKit 手寫頁，只在 iPhone、iPad 使用；其他裝置由畫布顯示這一頁的縮圖。
 ///
 /// 存檔策略（spec §3/§4）：
 /// - 筆畫停 2 秒 → 自動存
-/// - 離開頁面 → 強制存（擋可取消 spinner）
+/// - 離開頁面（返回、點側欄都算）→ 強制存（擋可取消 spinner）
 /// - 失敗 → 指數退避重試（5s/10s/20s/40s，上限 60s），「未同步」橫幅
 /// - 縮圖節流：距上次成功上傳 ≥30 秒才夾帶
 class WhiteboardPencilPage extends ConsumerStatefulWidget {
@@ -35,8 +35,6 @@ class _WhiteboardPencilPageState extends ConsumerState<WhiteboardPencilPage> {
   int _generation = 0; // 每一筆畫 +1
   int _savedGeneration = 0; // 最近一次成功存檔時快照的世代
   bool get _dirty => _generation != _savedGeneration;
-  // ignore: unused_field — 保留供未來「存檔中」UI 使用；目前只用來觸發 setState 重繪。
-  bool _saving = false;
   bool _loadFailed = false;
   Future<bool>? _inFlight;
   bool _outOfSync = false;
@@ -45,17 +43,19 @@ class _WhiteboardPencilPageState extends ConsumerState<WhiteboardPencilPage> {
   Timer? _retry;
   int _retrySeconds = 5;
   DateTime _lastThumbnailAt = DateTime.fromMillisecondsSinceEpoch(0);
-
-  static bool get _canEdit => !kIsWeb && Platform.isIOS;
+  late final OpenCanvas _openCanvas;
 
   @override
   void initState() {
     super.initState();
+    _openCanvas = ref.read(openCanvasProvider)..onLeave = _leave;
     _load();
   }
 
   @override
   void dispose() {
+    // 直接換到另一頁時，新的那一頁已經先登記了
+    if (_openCanvas.onLeave == _leave) _openCanvas.onLeave = null;
     _debounce?.cancel();
     _retry?.cancel();
     super.dispose();
@@ -85,22 +85,19 @@ class _WhiteboardPencilPageState extends ConsumerState<WhiteboardPencilPage> {
 
   /// Single-flight：進行中就等它完成；完成後若期間又有新筆畫，補存一輪。
   /// 這保證 (a) 存檔中落筆不會遺失、(b) 離開頁面的強制存等的是「真正的」結果。
-  Future<bool> _save() {
-    final existing = _inFlight;
-    if (existing != null) {
-      return existing.then((ok) => (_dirty && mounted) ? _save() : Future<bool>.value(ok));
+  /// 失敗就停下來回報，之後由 [_retry] 隔一段時間再試。
+  Future<bool> _save() async {
+    var ok = true;
+    while (ok && _dirty && mounted) {
+      ok = await (_inFlight ??= _doSave().whenComplete(() => _inFlight = null));
     }
-    final run = _doSave().whenComplete(() => _inFlight = null);
-    _inFlight = run;
-    return run.then((ok) => (_dirty && mounted) ? _save() : Future<bool>.value(ok));
+    return ok && !_dirty;
   }
 
+  /// 存一次目前的筆跡，回傳有沒有存成功。
   Future<bool> _doSave() async {
-    if (!mounted) return false;
     final controller = _controller;
-    if (controller == null) return !_dirty;
-    if (!_dirty) return true;
-    setState(() => _saving = true);
+    if (controller == null) return false;
     final gen = _generation; // 在 getDrawing 前快照：之後落的筆只會讓 dirty 維持 true（多存，不漏存）
     try {
       final ink = await controller.getDrawing();
@@ -119,11 +116,11 @@ class _WhiteboardPencilPageState extends ConsumerState<WhiteboardPencilPage> {
       _savedGeneration = gen;
       _retrySeconds = 5;
       _retry?.cancel();
-      if (mounted) setState(() { _saving = false; _outOfSync = false; });
-      return !_dirty;
+      if (mounted) setState(() => _outOfSync = false);
+      return true;
     } catch (e) {
       if (mounted) {
-        setState(() { _saving = false; _outOfSync = true; });
+        setState(() => _outOfSync = true);
         _retry?.cancel();
         _retry = Timer(Duration(seconds: _retrySeconds), _save);
         _retrySeconds = (_retrySeconds * 2).clamp(5, 60);
@@ -132,22 +129,22 @@ class _WhiteboardPencilPageState extends ConsumerState<WhiteboardPencilPage> {
     }
   }
 
-  /// 返回前強制存檔；失敗時讓使用者選擇等待重試或放棄離開。
-  Future<void> _handleExit() async {
-    if (!_dirty) {
-      if (mounted) Navigator.of(context).pop();
-      return;
+  /// 離開前強制存檔；失敗時讓使用者選擇重試、留下或放棄。回傳可不可以離開。
+  Future<bool> _leave() async {
+    if (_dirty) {
+      final leave = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => _SavingDialog(save: _save),
+      );
+      if (leave != true) return false;
     }
-    final saved = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => _SavingDialog(save: _save),
-    );
-    if (!mounted) return;
-    if (saved == true) {
+    if (mounted) {
+      // 列表與頁面格還在底下：縮圖和更新時間都變了
+      ref.invalidate(whiteboardsProvider);
       ref.invalidate(whiteboardPagesProvider(widget.boardId));
-      Navigator.of(context).pop();
     }
+    return true;
   }
 
   @override
@@ -174,26 +171,14 @@ class _WhiteboardPencilPageState extends ConsumerState<WhiteboardPencilPage> {
         ),
       );
     }
-    if (!_canEdit) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('頁面（唯讀）')),
-        body: const Center(
-          child: Padding(
-            padding: EdgeInsets.all(OideaSpace.space6),
-            child: Text('這一頁是在 iPad 上手寫的。\n請在 iPad 開啟編輯；此處僅提供頁面格縮圖檢視。',
-                textAlign: TextAlign.center),
-          ),
-        ),
-      );
-    }
     return PopScope(
+      // 從左邊緣開始寫時，不可以變成滑動返回。要離開一律走路由，離開前會先存好
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _handleExit();
+        if (!didPop) Navigator.of(context).pop();
       },
       child: Scaffold(
         appBar: AppBar(
-          leading: BackButton(onPressed: _handleExit),
           title: const Text('手寫頁'),
           actions: [
             if (_outOfSync)
@@ -222,6 +207,11 @@ class _WhiteboardPencilPageState extends ConsumerState<WhiteboardPencilPage> {
                 await _controller?.setFingerDrawing(_fingerDrawing);
               },
             ),
+            IconButton(
+              icon: const Icon(Icons.grid_view_outlined),
+              tooltip: '管理頁面',
+              onPressed: () => context.go('/whiteboard/pages/${widget.boardId}'),
+            ),
           ],
         ),
         body: PencilCanvasView(
@@ -236,7 +226,7 @@ class _WhiteboardPencilPageState extends ConsumerState<WhiteboardPencilPage> {
 }
 
 /// 強制存檔對話框：進來就開始存，成功自動關閉（回 true），
-/// 失敗顯示重試/放棄。
+/// 失敗顯示重試/留下/放棄（放棄也回 true：可以離開）。
 class _SavingDialog extends StatefulWidget {
   const _SavingDialog({required this.save});
 
@@ -277,6 +267,11 @@ class _SavingDialogState extends State<_SavingDialog> {
               child: Center(child: CircularProgressIndicator())),
       actions: _failed
           ? [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+                child: const Text('放棄這些筆跡並離開'),
+              ),
               TextButton(
                 onPressed: () => Navigator.of(context).pop(false),
                 child: const Text('留在頁面'),
