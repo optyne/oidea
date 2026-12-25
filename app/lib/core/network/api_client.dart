@@ -162,6 +162,12 @@ class ApiClient {
   @visibleForTesting
   Dio get dio => _dio;
 
+  /// 給畫布小前端（canvas-web）用的 REST base：含 `/api`，結尾沒有斜線。
+  String get baseUrlForBridge {
+    final b = _dio.options.baseUrl;
+    return b.endsWith('/') ? b.substring(0, b.length - 1) : b;
+  }
+
   /// Public login options: `{sso, passwordLogin, breakGlass, endSessionUrl?}`.
   Future<Map<String, dynamic>> getAuthConfig() async {
     final res = await _dio.get<Map<String, dynamic>>('auth/config');
@@ -404,8 +410,11 @@ class ApiClient {
     return res.data ?? {};
   }
 
-  Future<Map<String, dynamic>> createWhiteboardPage(String boardId) async {
-    final res = await _dio.post<Map<String, dynamic>>('whiteboard/$boardId/pages');
+  Future<Map<String, dynamic>> createWhiteboardPage(String boardId, {String? format}) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      'whiteboard/$boardId/pages',
+      data: {if (format != null) 'format': format},
+    );
     return res.data ?? {};
   }
 
