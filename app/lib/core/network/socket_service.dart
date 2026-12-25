@@ -298,17 +298,25 @@ class AuthedSocket {
   }
 }
 
-/// Messages (default namespace) and whiteboard (`/whiteboard` namespace)
-/// connections, each authenticated with the access token.
+/// The chat connection (default namespace), authenticated with the access
+/// token. The `/whiteboard` namespace belongs to the canvas (canvas-web), which
+/// opens its own connection; nothing here connects to it.
 class SocketService {
   SocketService({
     required AccessTokenProvider tokenProvider,
     required AccessTokenProvider refreshToken,
+    @visibleForTesting void Function(AuthedSocket socket)? openSocket,
   })  : _tokenProvider = tokenProvider,
-        _refreshToken = refreshToken;
+        _refreshToken = refreshToken,
+        _openSocket = openSocket ?? _open;
 
   final AccessTokenProvider _tokenProvider;
   final AccessTokenProvider _refreshToken;
+
+  /// Starts a connection. Tests replace it to see what would be opened.
+  final void Function(AuthedSocket socket) _openSocket;
+
+  static void _open(AuthedSocket socket) => socket.open();
 
   /// What the server pushes on the default (chat) namespace. The server decides
   /// which rooms a user is in, so there is nothing to join from here. `ready`
@@ -326,6 +334,8 @@ class SocketService {
     'channelRemoved',
     'channelRead',
     'notification',
+    'notificationsChanged',
+    'workspaceRemoved',
     'presence',
     'userTyping',
     'userStopTyping',
@@ -336,9 +346,6 @@ class SocketService {
   static const chatDisconnectedEvent = 'chat:disconnected';
 
   AuthedSocket? _chat;
-  AuthedSocket? _board;
-
-  final Set<String> _boards = {};
 
   /// 允許多處訂閱同一事件；請用 [removeListener] 傳入相同函式參考以移除。
   final Map<String, List<void Function(dynamic)>> _listeners = {};
@@ -356,7 +363,7 @@ class SocketService {
   void connect() {
     disconnect();
     final base = _baseUrl();
-    _chat = AuthedSocket(
+    final chat = _chat = AuthedSocket(
       url: base,
       tokenProvider: _tokenProvider,
       refreshToken: _refreshToken,
@@ -364,26 +371,13 @@ class SocketService {
       onDispatch: dispatch,
       onConnected: (_) => dispatch(chatConnectedEvent, null),
       onDisconnected: () => dispatch(chatDisconnectedEvent, null),
-    )..open();
-    _board = AuthedSocket(
-      url: '$base/whiteboard',
-      tokenProvider: _tokenProvider,
-      refreshToken: _refreshToken,
-      events: const ['remoteUpdate', 'boardState'],
-      onDispatch: dispatch,
-      onConnected: (s) {
-        for (final id in _boards) {
-          s.emit('joinBoard', id);
-        }
-      },
-    )..open();
+    );
+    _openSocket(chat);
   }
 
   void disconnect() {
     _chat?.close();
-    _board?.close();
     _chat = null;
-    _board = null;
   }
 
   /// Hands an event to its listeners. Tests call it to play the server.
@@ -404,32 +398,12 @@ class SocketService {
     _listeners[event]?.remove(handler);
   }
 
-  /// Boards joined so far; re-joined on every (re)connect.
-  @visibleForTesting
-  Set<String> get joinedBoards => Set.unmodifiable(_boards);
-
   void startTyping(String channelId) {
     if (isConnected) _chat!.emit('typing', {'channelId': channelId});
   }
 
   void stopTyping(String channelId) {
     if (isConnected) _chat!.emit('stopTyping', {'channelId': channelId});
-  }
-
-  // Joins are only emitted while connected; otherwise the next `connect`
-  // re-joins everything, so a join is never sent twice.
-  void joinBoard(String boardId) {
-    _boards.add(boardId);
-    if (_board?.isConnected ?? false) _board!.emit('joinBoard', boardId);
-  }
-
-  void leaveBoard(String boardId) {
-    _boards.remove(boardId);
-    if (_board?.isConnected ?? false) _board!.emit('leaveBoard', boardId);
-  }
-
-  void sendBoardUpdate(String boardId, List<int> update) {
-    _board?.emit('boardUpdate', {'boardId': boardId, 'update': update});
   }
 
   bool get isConnected => _chat?.isConnected ?? false;

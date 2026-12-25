@@ -128,7 +128,12 @@ class _BoardCard extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Expanded(child: BoardThumbnail(url: board['thumbnailUrl'] as String?)),
+            Expanded(
+              child: BoardThumbnail(
+                url: board['thumbnailUrl'] as String?,
+                onExpired: () => ref.invalidate(whiteboardsProvider),
+              ),
+            ),
             const Divider(height: 1),
             Padding(
               padding: const EdgeInsets.fromLTRB(OideaSpace.space3, OideaSpace.space2, 0, OideaSpace.space2),

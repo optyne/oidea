@@ -65,6 +65,11 @@ sealed class ChatEvent {
           n is Map ? Map<String, dynamic>.from(n) : const {},
           unreadCount: number('unreadCount'),
         );
+      case 'notificationsChanged':
+        final count = number('unreadCount');
+        return count == null ? null : NotificationsChanged(count);
+      case 'workspaceRemoved':
+        return text('workspaceId').isEmpty ? null : WorkspaceRemoved(text('workspaceId'));
       case 'presence':
         return text('userId').isEmpty ? null : PresenceChanged(text('userId'), online: json['online'] == true);
       case 'userTyping':
@@ -207,6 +212,18 @@ class NotificationReceived extends ChatEvent {
   const NotificationReceived(this.notification, {this.unreadCount});
   final Map<String, dynamic> notification;
   final int? unreadCount;
+}
+
+/// 鈴鐺的數字因為別的原因變了：在別的分頁標成已讀，或通知跟著被刪掉的訊息一起消失。
+class NotificationsChanged extends ChatEvent {
+  const NotificationsChanged(this.unreadCount);
+  final int unreadCount;
+}
+
+/// 自己被移出（或離開了）這個工作空間。
+class WorkspaceRemoved extends ChatEvent {
+  const WorkspaceRemoved(this.workspaceId);
+  final String workspaceId;
 }
 
 class PresenceChanged extends ChatEvent {

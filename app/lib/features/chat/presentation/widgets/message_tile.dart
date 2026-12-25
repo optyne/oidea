@@ -256,7 +256,11 @@ class _MessageTileState extends ConsumerState<MessageTile> {
             ),
           if (m.whiteboardId != null)
             SelectionContainer.disabled(
-              child: WhiteboardCard(whiteboardId: m.whiteboardId!, title: m.whiteboardTitle),
+              child: WhiteboardCard(
+                whiteboardId: m.whiteboardId!,
+                title: m.whiteboardTitle,
+                deleted: m.whiteboardDeleted,
+              ),
             ),
           if (m.files.isNotEmpty) SelectionContainer.disabled(child: MessageAttachments(message: m)),
           if (m.legacyFileName != null)

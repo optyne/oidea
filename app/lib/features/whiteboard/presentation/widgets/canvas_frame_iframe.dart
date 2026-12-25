@@ -50,9 +50,13 @@ class _CanvasFrameState extends State<CanvasFrame> {
   void _send(String message) => _iframe.contentWindow?.postMessage(message.toJS, _origin.toJS);
 
   void _receive(web.MessageEvent event) {
-    // 其他分頁、外掛也能送訊息到這個視窗：只認這個 iframe、而且還在我們自己的網域
     final JSAny? source = event.source;
-    if (event.origin != _origin || !source.strictEquals(_iframe.contentWindow).toDart) return;
+    final accepted = acceptsCanvasMessage(
+      origin: event.origin,
+      hostOrigin: _origin,
+      fromCanvasFrame: source.strictEquals(_iframe.contentWindow).toDart,
+    );
+    if (!accepted) return;
     final JSAny? data = event.data;
     if (data.typeofEquals('string')) widget.bridge.receive((data as JSString).toDart);
   }

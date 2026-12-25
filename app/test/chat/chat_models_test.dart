@@ -113,6 +113,21 @@ void main() {
       expect(me('hi @mingming'), isFalse);
       expect(mentionsMe(null, userId: 'u1'), isFalse);
     });
+
+    test('舊式 @帳號 跟後端同一套規則：email 與網址不算，帳號可以有點與連字號，句尾標點不算', () {
+      expect(legacyMentionNames('寄到 bob@company.com'), isEmpty);
+      expect(legacyMentionNames('看 https://x.test/@ming 或 a/@ming、a+@ming、a-@ming、a.@ming'), isEmpty);
+      expect(legacyMentionNames('@john.doe 你好'), {'john.doe'});
+      expect(legacyMentionNames('問 @amy. 還有 @mary-ann- 跟（@bob）'), {'amy', 'mary-ann', 'bob'});
+      expect(legacyMentionNames('@a @b. @@ok @[ming](u2)'), {'ok'}, reason: '不到兩個字的不算');
+      expect(legacyMentionNames('@${'a' * 40}'), {'a' * 32});
+
+      expect(mentionsMe('寄到 bob@company.com', userId: 'u1', username: 'company.com'), isFalse);
+      expect(mentionsMe('寄到 bob@ming.tw', userId: 'u1', username: 'ming'), isFalse);
+      expect(mentionsMe('@john.doe 你好', userId: 'u1', username: 'john.doe'), isTrue);
+      expect(mentionsMe('@john.doe 你好', userId: 'u1', username: 'john'), isFalse);
+      expect(mentionsMe('好了 @ming.', userId: 'u1', username: 'ming'), isTrue);
+    });
   });
 
   group('即時事件', () {
@@ -132,6 +147,8 @@ void main() {
         'notification': {'id': 'n1', 'type': 'mention'},
         'unreadCount': 1,
       },
+      'notificationsChanged': {'unreadCount': 2},
+      'workspaceRemoved': {'workspaceId': 'w'},
       'presence': {'userId': 'u1', 'online': true},
       'userTyping': {'userId': 'u1', 'displayName': '王小明', 'channelId': 'c1'},
       'userStopTyping': {'userId': 'u1', 'channelId': 'c1'},
@@ -152,6 +169,10 @@ void main() {
       }
       expect(ChatEvent.parse('newMessage', <String, dynamic>{}), isNull);
       expect(ChatEvent.parse('somethingElse', {'id': 'x'}), isNull);
+      expect(ChatEvent.parse('notificationsChanged', <String, dynamic>{}), isNull);
+      expect(ChatEvent.parse('workspaceRemoved', <String, dynamic>{}), isNull);
+      expect((ChatEvent.parse('notificationsChanged', {'unreadCount': 0}) as NotificationsChanged).unreadCount, 0);
+      expect((ChatEvent.parse('workspaceRemoved', {'workspaceId': 'w1'}) as WorkspaceRemoved).workspaceId, 'w1');
     });
 
     test('頻道更新：清空說明是清空，沒帶的欄位不動', () {

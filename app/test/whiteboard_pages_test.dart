@@ -8,11 +8,21 @@ import 'package:oidea/features/whiteboard/presentation/pages/whiteboard_pages_pa
 import 'support/whiteboard_fakes.dart';
 
 class _FakeApi extends Fake implements ApiClient {
+  _FakeApi({this.thumbnails = const []});
+
+  /// 每次抓清單時第一頁的縮圖網址；用完了就一直是最後一個，沒有就是沒有縮圖。
+  final List<String> thumbnails;
+  int listed = 0;
+
   @override
-  Future<List<dynamic>> getWhiteboardPages(String boardId) async => [
-        {'id': 'p-1', 'position': 0, 'format': 'excalidraw', 'thumbnailUrl': null, 'updatedAt': '2026-08-09'},
-        {'id': 'p-2', 'position': 1, 'format': 'pencilkit', 'thumbnailUrl': null, 'updatedAt': '2026-08-09'},
-      ];
+  Future<List<dynamic>> getWhiteboardPages(String boardId) async {
+    final thumbnail = thumbnails.isEmpty ? null : thumbnails[listed.clamp(0, thumbnails.length - 1)];
+    listed++;
+    return [
+      {'id': 'p-1', 'position': 0, 'format': 'excalidraw', 'thumbnailUrl': thumbnail, 'updatedAt': '2026-08-09'},
+      {'id': 'p-2', 'position': 1, 'format': 'pencilkit', 'thumbnailUrl': null, 'updatedAt': '2026-08-09'},
+    ];
+  }
 
   @override
   Future<Map<String, dynamic>> createWhiteboardPage(String boardId, {String? format}) async =>
@@ -24,6 +34,23 @@ class _FakeApi extends Fake implements ApiClient {
 }
 
 void main() {
+  testWidgets('頁面縮圖的簽章網址過期了載不出來：重抓一次頁面清單換新的網址', (tester) async {
+    final api = _FakeApi(thumbnails: [
+      '/whiteboard/wb-1/pages/p-1/thumbnail?exp=5&sig=old',
+      '/whiteboard/wb-1/pages/p-1/thumbnail?exp=4102444800&sig=new',
+    ]);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [apiClientProvider.overrideWithValue(api)],
+        child: const MaterialApp(home: WhiteboardPagesPage(boardId: 'wb-1')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(api.listed, 2);
+    expect((tester.widget<Image>(find.byType(Image)).image as NetworkImage).url, endsWith('sig=new'));
+    expect(find.text('第 1 頁'), findsOneWidget);
+  });
+
   testWidgets('頁面格：渲染標題與兩張頁卡', (tester) async {
     await tester.pumpWidget(
       ProviderScope(

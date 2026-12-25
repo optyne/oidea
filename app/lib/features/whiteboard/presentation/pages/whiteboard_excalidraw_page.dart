@@ -19,7 +19,7 @@ final canvasFrameProvider = Provider<Widget Function(CanvasBridge bridge)>(
   (ref) => (bridge) => CanvasFrame(bridge: bridge),
 );
 
-/// 一頁白板。畫布是另外打包的小前端（canvas-web）；Windows、macOS 版開外部瀏覽器。
+/// 一頁白板。畫布是另外打包的小前端（canvas-web）；Windows、macOS、Linux 版開外部瀏覽器。
 class WhiteboardExcalidrawPage extends StatelessWidget {
   const WhiteboardExcalidrawPage({super.key, required this.boardId, required this.pageId});
 

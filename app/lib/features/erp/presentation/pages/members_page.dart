@@ -7,6 +7,7 @@ import '../../../../core/network/api_client.dart';
 import '../../../../shared/widgets/common_widgets.dart';
 import '../../../admin/admin_access.dart';
 import '../../../admin/providers/admin_providers.dart';
+import '../../../workspace/invite_link.dart';
 import '../../../workspace/providers/workspace_provider.dart';
 import '../../providers/erp_providers.dart';
 import '../../../../core/theme/app_theme.dart';
@@ -218,7 +219,7 @@ class _InviteMemberDialogState extends ConsumerState<_InviteMemberDialog> {
 
   String _prettyError(String raw) {
     if (raw.contains('404')) {
-      return '找不到這個使用者；請對方先到 https://oidea.oadpiz.com 註冊';
+      return '找不到這個使用者；請對方先註冊帳號';
     }
     if (raw.contains('已是成員')) return '此使用者已經在工作空間裡了';
     if (raw.contains('403')) return '權限不足（需 admin 以上才能邀請）';
@@ -355,13 +356,13 @@ class _InviteLinkDialogState extends ConsumerState<_InviteLinkDialog> {
   String? _link;
   String? _error;
 
-  /// 產連結時使用的 base。build 時 bake 進去，讓生產 / 本地可以用不同 base。
-  static const _webBase = String.fromEnvironment(
-    'WEB_BASE_URL',
-    defaultValue: 'https://oidea.oadpiz.com',
-  );
-
   Future<void> _create() async {
+    // 連結指到哪個網頁版：建置時的設定，網頁版沒設定就用自己的網址。推不出來就不建立邀請。
+    final webApp = ref.read(inviteBaseProvider);
+    if (webApp == null) {
+      setState(() => _error = kInviteNotConfiguredMessage);
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -376,7 +377,7 @@ class _InviteLinkDialogState extends ConsumerState<_InviteLinkDialog> {
       final token = res['token'] as String?;
       if (token == null) throw Exception('後端未回傳 token');
       setState(() {
-        _link = '$_webBase/invite/$token';
+        _link = inviteLink(webApp, token);
         _busy = false;
       });
     } catch (e) {

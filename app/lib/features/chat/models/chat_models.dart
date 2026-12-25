@@ -369,6 +369,9 @@ class ChatMessage {
   String? get whiteboardId => type == MessageType.whiteboard ? _textOrNull(metadata?['whiteboardId']) : null;
   String get whiteboardTitle => _textOrNull(metadata?['title']) ?? '未命名的白板';
 
+  /// 卡片指的那塊白板已經被刪掉了（後端在 metadata 記 `deleted: true`）。
+  bool get whiteboardDeleted => metadata?['deleted'] == true;
+
   /// 舊訊息的附件只剩檔名（檔案已連不到），顯示成不能點的文字。
   String? get legacyFileName {
     if (files.isNotEmpty || _textOrNull(metadata?['url']) == null) return null;

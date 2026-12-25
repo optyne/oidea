@@ -55,7 +55,7 @@ final _dueProvider = Provider<List<_ReadMark>>((ref) {
   final due = <_ReadMark>[];
   for (final key in ref.watch(readingProvider)) {
     final channel = ref.watch(channelListProvider.select((s) => s.byId(key.channelId)));
-    if (channel == null || !channel.isMember) continue;
+    if (channel == null) continue;
     final last = ref.watch(conversationProvider(key).select((s) {
       if (!s.loaded || s.hasNewer) return null;
       // 討論串只清「別人回我」的通知，自己的回覆不用標。
@@ -63,10 +63,13 @@ final _dueProvider = Provider<List<_ReadMark>>((ref) {
     }));
     if (last == null) continue;
     final lastReadAt = channel.lastReadAt;
-    final unread = key.threadId != null ||
-        channel.unreadCount > 0 ||
-        lastReadAt == null ||
-        lastReadAt.isBefore(last.createdAt);
+    // 還沒加入的公開頻道沒有「讀到哪」，只有提到我的通知要清；不然會永遠都算沒讀過。
+    final unread = !channel.isMember
+        ? channel.mentionCount > 0
+        : key.threadId != null ||
+            channel.unreadCount > 0 ||
+            lastReadAt == null ||
+            lastReadAt.isBefore(last.createdAt);
     if (unread) due.add((key: key, messageId: last.id));
   }
   return due;

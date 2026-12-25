@@ -16,11 +16,14 @@ class AuthConfig {
     required this.passwordLogin,
     this.breakGlass = false,
     this.endSessionUrl,
+    this.maxUploadBytes,
   });
 
   factory AuthConfig.fromJson(Map<String, dynamic> json) {
     final end = json['endSessionUrl'];
+    final maxUpload = json['maxUploadBytes'];
     return AuthConfig(
+      maxUploadBytes: maxUpload is num && maxUpload > 0 ? maxUpload.toInt() : null,
       sso: json['sso'] == true,
       passwordLogin: json['passwordLogin'] == true,
       breakGlass: json['breakGlass'] == true,
@@ -38,6 +41,10 @@ class AuthConfig {
 
   /// Where web logout sends the browser so the IdP session ends too.
   final String? endSessionUrl;
+
+  /// Largest single upload the backend accepts, in bytes. Null: not told
+  /// (older backend); callers fall back to their built-in default.
+  final int? maxUploadBytes;
 }
 
 final authConfigProvider = FutureProvider<AuthConfig>((ref) async {

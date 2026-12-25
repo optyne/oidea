@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:oidea/core/network/api_client.dart';
+import 'package:oidea/features/chat/data/chat_api.dart';
 import 'package:oidea/features/chat/models/chat_models.dart';
 import 'package:oidea/features/chat/platform/page_host.dart';
 import 'package:oidea/features/chat/state/channel_list.dart';
@@ -251,6 +253,7 @@ void main() {
       expect(list().lastRemoved!.explanation, '你已被移出#薪資');
 
       server.post('c1', '未讀');
+      await server.removeChannelMember('c1', meId);
       server.push('channelRemoved', {'channelId': 'c1', 'reason': 'removed'});
       await settle();
       expect(channel('c1').isMember, isFalse);
@@ -261,6 +264,121 @@ void main() {
       await settle();
       expect(list().byId('c2'), isNull);
       expect(list().lastRemoved!.explanation, '#設計 已經被刪除');
+    });
+
+    test('被移出整個工作空間：清單清掉並說明，不會留著點了才 403 的頻道', () async {
+      await start();
+      // 後端對每個頻道各送一次「被移出」，之後這個工作空間的接口都是 403。
+      server.failNext('getChannels', httpError(403, {'message': '非此工作空間成員'}));
+      for (final id in ['all', 'c1', 'c2', 'd1']) {
+        server.push('channelRemoved', {'channelId': id, 'reason': 'removed'});
+      }
+      await settle();
+      expect(list().channels, isEmpty);
+      expect(list().error, '你已經不在這個工作空間了');
+      expect(container.read(chatBadgeProvider).count, 0);
+
+      // 不會一直重試。
+      final calls = server.count('getChannels');
+      await Future<void>.delayed(const Duration(seconds: 3));
+      expect(server.count('getChannels'), calls);
+
+      // 之後不管誰要它重抓（重新連上、按「重試」），都不再問，說明也留著。
+      server.ready();
+      container.read(channelListProvider.notifier).retry();
+      await container.read(channelListProvider.notifier).load();
+      await settle();
+      expect(server.count('getChannels'), calls);
+      expect(list().error, '你已經不在這個工作空間了');
+    });
+
+    test('一打開就是 403（還沒載入過）：一樣說明原因，不排重試', () async {
+      server.failNext('getChannels', httpError(403, {'message': '非此工作空間成員'}));
+      await start();
+      expect(list().error, '你已經不在這個工作空間了');
+      await Future<void>.delayed(const Duration(seconds: 3));
+      container.read(channelListProvider.notifier).retry();
+      await settle();
+      expect(server.count('getChannels'), 1);
+      expect(list().error, '你已經不在這個工作空間了');
+    });
+
+    test('別的工作空間的頻道與訊息不會混進來，也不會每一則都重抓', () async {
+      server.addChannel('other', name: '別家公司');
+      server.channels['other']!['workspaceId'] = 'w2';
+      await start();
+      expect(list().byId('other'), isNull);
+
+      server.push('channelAdded', server.summary('other'));
+      await settle();
+      expect(list().byId('other'), isNull);
+
+      final calls = server.count('getChannels');
+      server.post('other', '一');
+      server.post('other', '二');
+      await settle();
+      server.post('other', '三');
+      await settle();
+      expect(server.count('getChannels'), calls);
+      expect(list().byId('other'), isNull);
+      expect(container.read(chatBadgeProvider).count, 0);
+    });
+
+    test('沒見過的頻道來訊息：重抓一次就好；抓不到的不再抓，重新連上才再試', () async {
+      server.addChannel('ghost', name: '看不到', type: 'private', members: {mingId});
+      await start();
+      final calls = server.count('getChannels');
+      server.post('ghost', '一');
+      await settle();
+      server.post('ghost', '二');
+      await settle();
+      expect(server.count('getChannels'), calls + 1);
+
+      server.ready();
+      await settle();
+      server.post('ghost', '三');
+      await settle();
+      expect(server.count('getChannels'), calls + 3);
+    });
+
+    test('還沒加入的公開頻道被提到：打開看過，提及就清掉', () async {
+      final last = server.seed('open', '@[陳我]($meId) 來吃飯');
+      server.channels['open']!['mentionCount'] = 1;
+      await start();
+      expect(channel('open').isMember, isFalse);
+      expect(container.read(chatBadgeProvider), (count: 1, mentioned: true));
+
+      view(channelKey('open'));
+      await settle();
+      await waitForMark();
+      expect(server.calls.where((c) => c.startsWith('markChannelRead')), ['markChannelRead open ${last['id']}']);
+      expect(channel('open').mentionCount, 0);
+      expect(container.read(chatBadgeProvider), (count: 0, mentioned: false));
+
+      // 沒有提及的時候不用一直標：未加入的頻道沒有「讀到哪」。
+      server.post('open', '一般訊息');
+      await settle();
+      await waitForMark();
+      expect(server.count('markChannelRead'), 1);
+    });
+
+    test('移出成員：後端都回頻道資料；移出的是自己，回來的是「已經不是成員」的頻道', () async {
+      await start();
+      final api = container.read(chatApiProvider);
+      final detail = await api.removeMember('c1', mingId);
+      expect(detail!.channel.id, 'c1');
+      expect(detail.channel.isMember, isTrue);
+      expect(detail.members.map((m) => m.user.id), isNot(contains(mingId)));
+
+      final mine = await api.removeMember('c1', meId);
+      expect(mine!.channel.id, 'c1');
+      expect(mine.channel.isMember, isFalse);
+    });
+
+    test('移出成員：回應裡沒有頻道就當作沒有資料，不解析成空的頻道', () async {
+      await start();
+      final api = ChatApi(_OkOnly());
+      expect(await api.removeMember('c1', meId), isNull);
     });
 
     test('加入、離開、建立、開私訊：不等後端推事件，畫面就更新', () async {
@@ -403,4 +521,9 @@ void main() {
     page.drag(FileDrag.ended);
     expect(got, hasLength(1));
   });
+}
+
+class _OkOnly extends Fake implements ApiClient {
+  @override
+  Future<Map<String, dynamic>> removeChannelMember(String id, String userId) async => {'ok': true};
 }

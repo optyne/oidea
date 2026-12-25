@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/api_url.dart';
+import '../auth/sso/sso_service.dart' show authConfigProvider;
 
 /// 檔案網址與外觀的共用規則：聊天附件、檔案庫、任務附件、搜尋結果都用這一份。
 ///
@@ -28,6 +30,23 @@ bool isFileUrlExpired(String? url, {DateTime? now}) {
   final exp = int.tryParse(Uri.tryParse(url)?.queryParameters['exp'] ?? '');
   if (exp == null) return false;
   return (now ?? DateTime.now()).millisecondsSinceEpoch >= exp * 1000;
+}
+
+/// 單一檔案的上傳上限：後端沒說（`GET /auth/config` 沒有 `maxUploadBytes`）時用的預設值，
+/// 跟後端 `FILE_MAX_SIZE_MB` 的預設值一樣。
+const maxUploadBytes = 50 * 1024 * 1024;
+
+/// 現在的上傳上限：後端在 `GET /auth/config` 說了就照它的，還沒拿到或沒說就用 [maxUploadBytes]。
+final maxUploadBytesProvider = Provider<int>(
+  (ref) => ref.watch(authConfigProvider).valueOrNull?.maxUploadBytes ?? maxUploadBytes,
+);
+
+/// 檔案太大時給使用者看的說明；大小沒問題回 null。
+/// 先在這裡擋下來，不用整個傳上去才被後端拒絕（413 file_too_large）。
+String? uploadTooLargeMessage(int bytes, {int limit = maxUploadBytes}) {
+  if (bytes <= limit) return null;
+  const mb = 1024 * 1024;
+  return '檔案太大，上限是 ${limit % mb == 0 ? '${limit ~/ mb} MB' : formatFileSize(limit)}';
 }
 
 String formatFileSize(int bytes) {

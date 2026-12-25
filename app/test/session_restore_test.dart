@@ -1,6 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidea/features/auth/providers/auth_provider.dart';
+import 'package:oidea/features/chat/state/channel_list.dart';
 import 'package:oidea/features/workspace/providers/workspace_provider.dart';
+
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/chat_fakes.dart';
 import 'support/running_app.dart';
@@ -52,6 +55,53 @@ void main() {
     expect(find.text('登入已過期，請重新登入'), findsOneWidget);
     expect(app.tokens.accessToken, isNull);
     expect(server.count('getMe'), 1);
+  });
+
+  group('被移出工作空間（workspaceRemoved）', () {
+    setUp(() => server.workspaces.add({'id': 'w2', 'name': '分公司', 'slug': 'branch'}));
+
+    testWidgets('是現在這個：換到還在的另一個，聊天從那邊重新開始', (tester) async {
+      server.addChannel('branch', name: '分公司公告');
+      server.channels['branch']!['workspaceId'] = 'w2';
+      final app = await runOidea(tester, server, location: '/chat/channel/c1');
+      expect(app.container.read(currentWorkspaceIdProvider), 'w1');
+      expect(app.container.read(channelListProvider).channels.map((c) => c.id), ['c1']);
+
+      server.workspaces.removeWhere((w) => w['id'] == 'w1');
+      server.push('workspaceRemoved', {'workspaceId': 'w1'});
+      await app.settle();
+      expect(app.container.read(currentWorkspaceIdProvider), 'w2');
+      expect(app.container.read(channelListProvider).channels.map((c) => c.id), ['branch']);
+      expect((await SharedPreferences.getInstance()).getString('current_workspace_id'), 'w2');
+    });
+
+    testWidgets('後端的清單還沒跟上（還列著被移出的那個）也不會選回去', (tester) async {
+      final app = await runOidea(tester, server);
+      server.push('workspaceRemoved', {'workspaceId': 'w1'});
+      await app.settle();
+      expect(app.container.read(currentWorkspaceIdProvider), 'w2');
+    });
+
+    testWidgets('沒有別的工作空間了：回到沒有工作空間的畫面，不留著舊的頻道', (tester) async {
+      server.workspaces.removeWhere((w) => w['id'] == 'w2');
+      final app = await runOidea(tester, server, location: '/chat/channel/c1');
+      server.workspaces.clear();
+      server.push('workspaceRemoved', {'workspaceId': 'w1'});
+      await app.settle();
+      expect(app.container.read(currentWorkspaceIdProvider), isNull);
+      expect(app.container.read(channelListProvider).channels, isEmpty);
+      expect((await SharedPreferences.getInstance()).getString('current_workspace_id'), isNull);
+    });
+
+    testWidgets('被移出的是別的工作空間：留在原地，只更新切換選單', (tester) async {
+      final app = await runOidea(tester, server);
+      final asked = server.count('getWorkspaces');
+      server.workspaces.removeWhere((w) => w['id'] == 'w2');
+      server.push('workspaceRemoved', {'workspaceId': 'w2'});
+      await app.settle();
+      expect(app.container.read(currentWorkspaceIdProvider), 'w1');
+      expect(server.count('getWorkspaces'), asked + 1);
+    });
   });
 
   group('工作空間清單', () {

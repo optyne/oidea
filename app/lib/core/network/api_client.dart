@@ -1291,6 +1291,12 @@ class ApiClient {
     await _dio.patch('files/$id/folder', data: {'folderPath': folderPath});
   }
 
+  /// 單一檔案的 FileDto；簽章網址過期時用它換一份新的。
+  Future<Map<String, dynamic>> getFile(String id) async {
+    final res = await _dio.get<Map<String, dynamic>>('files/$id');
+    return res.data!;
+  }
+
   Future<void> deleteFile(String id) async {
     await _dio.delete('files/$id');
   }

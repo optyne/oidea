@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:dio/dio.dart' show DioException;
 import 'package:flutter/foundation.dart' show immutable;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -144,10 +145,16 @@ class ChannelListController extends StateNotifier<ChannelListState> {
   int _failures = 0;
   Timer? _retryTimer;
 
+  /// 重抓過還是不在清單裡的頻道（例如別的工作空間的），它的訊息不用每一則都再抓一次。
+  final Set<String> _notListed = {};
+
+  /// 後端說我不是這個工作空間的成員了。換了工作空間（整個重來）之前都不用再試。
+  bool _forbidden = false;
+
   /// 重抓整份清單。已經在抓的話，抓完再來一次。
   Future<void> load() async {
     final scope = _scope;
-    if (scope == null || !mounted) return;
+    if (scope == null || !mounted || _forbidden) return;
     _loadAgain = true;
     if (_loading) return;
     _loading = true;
@@ -170,6 +177,12 @@ class ChannelListController extends StateNotifier<ChannelListState> {
       _failures = 0;
     } catch (e) {
       if (!mounted) return;
+      if (_isForbidden(e)) {
+        // 已經不是這個工作空間的成員了：清單不能留著，也不用再試。
+        _forbidden = true;
+        state = ChannelListState(error: '你已經不在這個工作空間了', lastRemoved: state.lastRemoved);
+        return;
+      }
       if (!state.loaded) {
         state = ChannelListState(error: apiErrorMessage(e, fallback: '頻道載入失敗，請稍後再試'));
       }
@@ -181,7 +194,10 @@ class ChannelListController extends StateNotifier<ChannelListState> {
     }
   }
 
+  static bool _isForbidden(Object error) => error is DioException && error.response?.statusCode == 403;
+
   void retry() {
+    if (_forbidden) return;
     state = const ChannelListState();
     unawaited(load());
   }
@@ -257,6 +273,7 @@ class ChannelListController extends StateNotifier<ChannelListState> {
   void _apply(ChatEvent event) {
     switch (event) {
       case SocketReady():
+        _notListed.clear();
         unawaited(load());
       case MessageCreated(:final message):
         _onMessage(message);
@@ -264,7 +281,9 @@ class ChannelListController extends StateNotifier<ChannelListState> {
         // 刪掉的可能是還沒讀的那一則，數字由後端重算。
         if (state.byId(channelId)?.hasUnread ?? false) unawaited(load());
       case ChannelAdded(:final channel):
-        _put(channel);
+        // 連線同時收得到別的工作空間的事件，那些頻道不屬於這份清單。
+        final elsewhere = channel.workspaceId.isNotEmpty && channel.workspaceId != _scope!.workspaceId;
+        elsewhere ? _notListed.add(channel.id) : _put(channel);
       case ChannelUpdated(:final id):
         _update(id, event.applyTo);
       case ChannelRead():
@@ -286,8 +305,8 @@ class ChannelListController extends StateNotifier<ChannelListState> {
 
   void _onMessage(ChatMessage message) {
     if (state.byId(message.channelId) == null) {
-      // 沒見過的頻道，例如別人剛開的私訊。
-      if (state.loaded) unawaited(load());
+      // 沒見過的頻道，例如別人剛開的私訊。抓過一次還是沒有的就不再抓。
+      if (state.loaded && _notListed.add(message.channelId)) unawaited(load());
       return;
     }
     final me = _scope!.userId;
@@ -322,6 +341,9 @@ class ChannelListController extends StateNotifier<ChannelListState> {
             c.copyWith(isMember: false, canManage: false, unreadCount: 0, mentionCount: 0),
       ],
     );
+    // 被移出整個工作空間時，後端也是一個頻道一個頻道送「被移出」，從事件分不出來；
+    // 重抓一次，真的不在工作空間了會拿到 403，清單就清掉。
+    if (stays && event.reason == ChannelRemovedReason.removed) unawaited(load());
   }
 
   void _put(Channel channel) {

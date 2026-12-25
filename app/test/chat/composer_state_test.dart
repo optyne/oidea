@@ -3,9 +3,11 @@ import 'dart:typed_data';
 import 'package:flutter/widgets.dart' show TextEditingValue, TextRange, TextSelection;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:oidea/features/auth/sso/sso_service.dart';
 import 'package:oidea/features/chat/platform/page_host.dart';
 import 'package:oidea/features/chat/state/composer.dart';
 import 'package:oidea/features/chat/state/conversation.dart';
+import 'package:oidea/features/files/file_links.dart';
 import 'package:oidea/features/mentions/mention_text_controller.dart';
 
 import '../support/chat_fakes.dart';
@@ -42,6 +44,48 @@ void main() {
       expect(state().attachments, isEmpty);
       expect(composer(channelKey('c2')).text.text, '設計的草稿');
       expect(composer((channelId: 'c1', threadId: 'm1')).text.text, '回覆的草稿');
+    });
+
+    test('超過上限的檔案不上傳，直接說明上限，也不能重試', () async {
+      composer().addFiles([
+        PickedFile(name: 'big.zip', bytes: Uint8List(maxUploadBytes + 1)),
+        PickedFile(name: 'ok.zip', bytes: Uint8List(maxUploadBytes ~/ 1024)),
+      ]);
+      await settle();
+      expect(statuses(), [AttachmentStatus.failed, AttachmentStatus.done]);
+      expect(state().attachments.first.error, '檔案太大，上限是 50 MB');
+      expect(state().attachments.first.canRetry, isFalse);
+      expect(server.calls.where((c) => c.startsWith('uploadFile')), ['uploadFile ok.zip']);
+    });
+
+    test('後端說了上限（/auth/config 的 maxUploadBytes）就照後端的', () async {
+      container = chatContainer(server, extra: [
+        authConfigProvider.overrideWith(
+          (ref) async => AuthConfig.fromJson({'sso': true, 'passwordLogin': false, 'maxUploadBytes': 2 * 1024 * 1024}),
+        ),
+      ]);
+      composer();
+      await settle();
+      composer().addFiles([
+        PickedFile(name: 'big.zip', bytes: Uint8List(2 * 1024 * 1024 + 1)),
+        PickedFile(name: 'ok.zip', bytes: Uint8List(2 * 1024 * 1024)),
+      ]);
+      await settle();
+      expect(statuses(), [AttachmentStatus.failed, AttachmentStatus.done]);
+      expect(state().attachments.first.error, '檔案太大，上限是 2 MB');
+      expect(server.calls.where((c) => c.startsWith('uploadFile')), ['uploadFile ok.zip']);
+    });
+
+    test('上限：後端沒說、說得不對就用預設的 50 MB', () {
+      int? told(Object? v) => AuthConfig.fromJson({'maxUploadBytes': v}).maxUploadBytes;
+      expect(told(10485760), 10485760);
+      for (final bad in [null, 0, -1, '10485760']) {
+        expect(told(bad), isNull, reason: '$bad');
+      }
+      expect(uploadTooLargeMessage(maxUploadBytes), isNull);
+      expect(uploadTooLargeMessage(maxUploadBytes + 1), '檔案太大，上限是 50 MB');
+      expect(uploadTooLargeMessage(1501, limit: 1500), '檔案太大，上限是 1.5 KB');
+      expect(uploadTooLargeMessage(60 * 1024 * 1024, limit: 100 * 1024 * 1024), isNull);
     });
 
     test('三個一起上傳，一個失敗：其他的還在，失敗的可以單獨重試', () async {

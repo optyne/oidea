@@ -55,8 +55,12 @@ class ChatApi {
   Future<ChannelDetail> addMembers(String id, List<String> userIds) async =>
       ChannelDetail.fromJson(await _api.addChannelMembers(id, userIds));
 
-  Future<ChannelDetail> removeMember(String id, String userId) async =>
-      ChannelDetail.fromJson(await _api.removeChannelMember(id, userId));
+  /// 後端一律回移出後的 ChannelDetail；移出的是自己時 `isMember` 是 false、`myRole` 是 null。
+  /// 回應裡沒有頻道（例如舊版後端的 `{ok: true}`）就回 null，不解析成空的頻道。
+  Future<ChannelDetail?> removeMember(String id, String userId) async {
+    final json = await _api.removeChannelMember(id, userId);
+    return json['id'] is String ? ChannelDetail.fromJson(json) : null;
+  }
 
   Future<ChannelRead> markRead(String id, {String? lastMessageId, String? threadId}) async =>
       ChannelRead.fromJson({

@@ -18,11 +18,21 @@ class CanvasFrame extends StatefulWidget {
 }
 
 class _CanvasFrameState extends State<CanvasFrame> {
-  late final WebViewController _controller;
+  /// 沒有設定是 null：這時不開內嵌瀏覽器，什麼都不載入。
+  final Uri? _canvas = resolveCanvasUrl();
+  WebViewController? _controller;
 
   @override
   void initState() {
     super.initState();
+    final canvas = _canvas;
+    if (canvas == null) {
+      // 外面那層「正在開啟白板…」要收掉，說明才看得到
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.bridge.failed.value = true;
+      });
+      return;
+    }
     widget.bridge.send = _send;
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
@@ -36,14 +46,15 @@ class _CanvasFrameState extends State<CanvasFrame> {
           if (mounted && (error.isForMainFrame ?? true)) widget.bridge.failed.value = true;
         },
       ))
-      ..loadRequest(Uri.parse(kCanvasUrl));
+      ..loadRequest(canvas);
   }
 
   Future<void> _send(String message) async {
-    if (!isCanvasUrl(await _controller.currentUrl())) return;
+    final controller = _controller;
+    if (controller == null || !isCanvasUrl(await controller.currentUrl(), canvas: _canvas)) return;
     try {
       // 畫布收的是 window 的 message 事件，跟網頁版同一個協定
-      await _controller.runJavaScript(
+      await controller.runJavaScript(
         "window.dispatchEvent(new MessageEvent('message', {data: ${jsonEncode(message)}}));",
       );
     } catch (_) {
@@ -52,25 +63,33 @@ class _CanvasFrameState extends State<CanvasFrame> {
   }
 
   NavigationDecision _navigate(NavigationRequest request) {
-    if (!request.isMainFrame || isCanvasUrl(request.url)) return NavigationDecision.navigate;
-    // 白板裡的連結開在外面的瀏覽器，不要把畫布換掉
-    final uri = Uri.tryParse(request.url);
-    if (uri != null && const {'http', 'https', 'mailto'}.contains(uri.scheme)) {
-      launchUrl(uri, mode: LaunchMode.externalApplication);
+    switch (canvasNavigation(url: request.url, isMainFrame: request.isMainFrame, canvas: _canvas)) {
+      case CanvasNavigation.allow:
+        return NavigationDecision.navigate;
+      case CanvasNavigation.external:
+        launchUrl(Uri.parse(request.url), mode: LaunchMode.externalApplication);
+        return NavigationDecision.prevent;
+      case CanvasNavigation.block:
+        return NavigationDecision.prevent;
     }
-    return NavigationDecision.prevent;
   }
 
   void _retry() {
+    final canvas = _canvas;
+    if (canvas == null) return;
     widget.bridge.failed.value = false;
-    _controller.loadRequest(Uri.parse(kCanvasUrl));
+    _controller?.loadRequest(canvas);
   }
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder(
-        valueListenable: widget.bridge.failed,
-        builder: (_, failed, __) => failed
-            ? AppErrorWidget(message: '白板載入失敗，請確認網路後再試一次。', onRetry: _retry)
-            : WebViewWidget(controller: _controller),
-      );
+  Widget build(BuildContext context) {
+    final controller = _controller;
+    if (controller == null) return const AppErrorWidget(message: kCanvasNotConfiguredMessage);
+    return ValueListenableBuilder(
+      valueListenable: widget.bridge.failed,
+      builder: (_, failed, __) => failed
+          ? AppErrorWidget(message: '白板載入失敗，請確認網路後再試一次。', onRetry: _retry)
+          : WebViewWidget(controller: controller),
+    );
+  }
 }

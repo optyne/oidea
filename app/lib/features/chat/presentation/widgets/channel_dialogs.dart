@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -186,11 +188,28 @@ class _BrowseDialogState extends ConsumerState<_BrowseDialog> {
   /// 正在加入的頻道。
   final Set<String> _joining = {};
 
+  /// 正在重抓清單。
+  bool _refreshing = true;
+
+  @override
+  void initState() {
+    super.initState();
+    // 別人新建、改名、刪掉的公開頻道，沒加入的人收不到事件，所以打開時重抓一次。
+    unawaited(_refresh());
+  }
+
+  Future<void> _refresh() async {
+    await ref.read(channelListProvider.notifier).load();
+    if (mounted) setState(() => _refreshing = false);
+  }
+
   Future<void> _join(Channel channel) async {
     setState(() => _joining.add(channel.id));
-    await tryAction(context, fallback: '加入失敗，請再試一次', () async {
+    final joined = await tryAction(context, fallback: '加入失敗，請再試一次', () async {
       await ref.read(channelListProvider.notifier).join(channel.id);
     });
+    // 加入不了多半是頻道剛被刪掉，清單再抓一次。
+    if (!joined && mounted) unawaited(ref.read(channelListProvider.notifier).load());
     if (mounted) setState(() => _joining.remove(channel.id));
   }
 
@@ -219,11 +238,16 @@ class _BrowseDialogState extends ConsumerState<_BrowseDialog> {
               ),
             ),
           ),
+          SizedBox(height: 2, child: _refreshing ? const LinearProgressIndicator(minHeight: 2) : null),
           Expanded(
             child: channels.isEmpty
                 ? Center(
                     child: Text(
-                      _search.isEmpty ? '還沒有公開頻道' : '找不到「$_search」',
+                      _refreshing && _search.isEmpty
+                          ? '載入中…'
+                          : _search.isEmpty
+                              ? '還沒有公開頻道'
+                              : '找不到「$_search」',
                       style: OideaType.body.copyWith(color: context.mutedText),
                     ),
                   )

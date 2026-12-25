@@ -62,6 +62,10 @@ class UnreadNotificationCount extends StateNotifier<int> {
       switch (event) {
         case NotificationReceived(:final unreadCount):
           state = unreadCount ?? state + 1;
+        case NotificationsChanged(:final unreadCount):
+          // 後端算好的數字比排隊中的重抓新，那一次不用抓了。
+          _timer?.cancel();
+          state = unreadCount;
         case SocketReady():
           unawaited(refresh());
         case ChannelRead():
@@ -103,7 +107,9 @@ class UnreadNotificationCount extends StateNotifier<int> {
 /// 通知清單。開著的時候有新通知會自己更新。
 final notificationsListProvider = FutureProvider.autoDispose<List<AppNotification>>((ref) async {
   final events = ref.watch(chatEventBusProvider).stream.listen((event) {
-    if (event is NotificationReceived || event is SocketReady) ref.invalidateSelf();
+    if (event is NotificationReceived || event is NotificationsChanged || event is SocketReady) {
+      ref.invalidateSelf();
+    }
   });
   ref.onDispose(events.cancel);
   final rows = await ref.watch(apiClientProvider).getNotifications();

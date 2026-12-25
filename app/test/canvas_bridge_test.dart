@@ -97,21 +97,112 @@ void main() {
     expect(sent, isEmpty);
   });
 
-  test('只有畫布自己的網址才算畫布', () {
-    expect(isCanvasUrl('https://oidea.oadpiz.com/canvas/'), isTrue);
-    expect(isCanvasUrl('https://oidea.oadpiz.com/canvas/index.html?v=1#x'), isTrue);
-    for (final other in [
-      null,
-      '',
-      'about:blank',
-      'http://oidea.oadpiz.com/canvas/',
-      'https://oidea.oadpiz.com/',
-      'https://oidea.oadpiz.com:8443/canvas/',
-      'https://oidea.oadpiz.com.evil.test/canvas/',
-      'https://evil.test/canvas/',
-      'https://oidea.oadpiz.com@evil.test/canvas/',
-    ]) {
-      expect(isCanvasUrl(other), isFalse, reason: '$other');
-    }
+  group('畫布網址', () {
+    final canvas = Uri.parse('https://app.example.test/canvas/');
+
+    test('只有畫布自己的網址才算畫布', () {
+      expect(isCanvasUrl('https://app.example.test/canvas/', canvas: canvas), isTrue);
+      expect(isCanvasUrl('https://app.example.test/canvas/index.html?v=1#x', canvas: canvas), isTrue);
+      for (final other in [
+        null,
+        '',
+        'about:blank',
+        'http://app.example.test/canvas/',
+        'https://app.example.test/',
+        'https://app.example.test:8443/canvas/',
+        'https://app.example.test.evil.test/canvas/',
+        'https://evil.test/canvas/',
+        'https://app.example.test@evil.test/canvas/',
+      ]) {
+        expect(isCanvasUrl(other, canvas: canvas), isFalse, reason: '$other');
+      }
+    });
+
+    test('沒有設定畫布網址時，什麼網址都不算畫布', () {
+      for (final url in [null, '', 'about:blank', 'https://oidea.oadpiz.com/canvas/', 'https://app.example.test/canvas/']) {
+        expect(isCanvasUrl(url, canvas: null), isFalse, reason: '$url');
+      }
+    });
+
+    test('沒有給 dart-define 的建置沒有預設主機', () {
+      // 測試本身就是沒有 CANVAS_URL／WEB_BASE_URL 的建置
+      expect(kCanvasUrlDefine, isEmpty);
+      expect(resolveCanvasUrl(), isNull);
+      expect(resolveWebAppUrl(), isNull);
+    });
+
+    test('畫布網址：先看 CANVAS_URL，再看 WEB_BASE_URL 底下的 /canvas/', () {
+      Uri? resolve(String canvasUrl, String web) => resolveCanvasUrl(canvasUrl: canvasUrl, webBaseUrl: web);
+
+      expect(resolve('', ''), isNull);
+      expect(resolve('https://c.example.test/canvas/', 'https://app.example.test').toString(),
+          'https://c.example.test/canvas/');
+      expect(resolve('https://c.example.test/canvas', '').toString(), 'https://c.example.test/canvas/');
+      expect(resolve('', 'https://app.example.test').toString(), 'https://app.example.test/canvas/');
+      expect(resolve('', 'https://app.example.test/oidea/').toString(), 'https://app.example.test/oidea/canvas/');
+      expect(resolve('', 'http://localhost:8080').toString(), 'http://localhost:8080/canvas/');
+      // 不是完整的 http(s) 網址就當作沒設定
+      for (final bad in ['app.example.test/canvas/', 'javascript:alert(1)', 'file:///canvas/', 'https://', 'https://u:p@evil.test/canvas/']) {
+        expect(resolve(bad, ''), isNull, reason: bad);
+        expect(resolve('', bad), isNull, reason: bad);
+      }
+      // 設錯的 CANVAS_URL 不會擋住 WEB_BASE_URL
+      expect(resolve('nonsense', 'https://app.example.test').toString(), 'https://app.example.test/canvas/');
+    });
+
+    test('網頁版網址：先看 WEB_BASE_URL，再從 CANVAS_URL 往上一層', () {
+      Uri? resolve(String canvasUrl, String web) => resolveWebAppUrl(canvasUrl: canvasUrl, webBaseUrl: web);
+
+      expect(resolve('', ''), isNull);
+      expect(resolve('https://c.example.test/canvas/', 'https://app.example.test').toString(),
+          'https://app.example.test/');
+      expect(resolve('https://app.example.test/canvas/', '').toString(), 'https://app.example.test/');
+      expect(resolve('https://app.example.test/oidea/canvas', '').toString(), 'https://app.example.test/oidea/');
+      // 畫布放在別的地方時推不出網頁版在哪裡
+      expect(resolve('https://canvas.example.test/', ''), isNull);
+    });
+
+    test('網頁版裡某一頁白板的網址', () {
+      expect(
+        whiteboardWebUrl(Uri.parse('https://app.example.test/'), boardId: 'b-1', pageId: 'p-1').toString(),
+        'https://app.example.test/#/whiteboard/excalidraw/b-1/p-1',
+      );
+      expect(
+        whiteboardWebUrl(Uri.parse('https://app.example.test/oidea/'), boardId: 'b/1', pageId: 'p?1').toString(),
+        'https://app.example.test/oidea/#/whiteboard/excalidraw/b%2F1/p%3F1',
+      );
+    });
+
+    test('內嵌瀏覽器：畫布照常載入，連結開在外面，其他擋掉', () {
+      CanvasNavigation go(String url, {bool main = true, Uri? to}) =>
+          canvasNavigation(url: url, isMainFrame: main, canvas: to ?? canvas);
+
+      expect(go('https://app.example.test/canvas/'), CanvasNavigation.allow);
+      expect(go('https://app.example.test/canvas/index.html#x'), CanvasNavigation.allow);
+      expect(go('https://evil.test/canvas/'), CanvasNavigation.external);
+      expect(go('https://app.example.test/'), CanvasNavigation.external);
+      expect(go('http://app.example.test/canvas/'), CanvasNavigation.external);
+      expect(go('mailto:someone@example.test'), CanvasNavigation.external);
+      expect(go('javascript:alert(1)'), CanvasNavigation.block);
+      expect(go('file:///etc/passwd'), CanvasNavigation.block);
+      expect(go('intent://scan/#Intent;end'), CanvasNavigation.block);
+      // 子框架（例如白板裡嵌的影片）不會把畫布換掉
+      expect(go('https://video.example.test/embed/1', main: false), CanvasNavigation.allow);
+    });
+
+    test('網頁版：只收自己網域、而且是畫布 iframe 送來的訊息', () {
+      const host = 'https://app.example.test';
+      bool accepts(String origin, {bool fromFrame = true, String hostOrigin = host}) =>
+          acceptsCanvasMessage(origin: origin, hostOrigin: hostOrigin, fromCanvasFrame: fromFrame);
+
+      expect(accepts(host), isTrue);
+      expect(accepts(host, fromFrame: false), isFalse, reason: '同網域的其他視窗');
+      expect(accepts('https://evil.test'), isFalse, reason: 'iframe 被導到別的網域');
+      expect(accepts('https://evil.test', fromFrame: false), isFalse);
+      expect(accepts('http://app.example.test'), isFalse);
+      expect(accepts('https://app.example.test:8443'), isFalse);
+      expect(accepts('null'), isFalse);
+      expect(accepts('', hostOrigin: ''), isFalse);
+    });
   });
 }
