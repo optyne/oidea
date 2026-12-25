@@ -1,150 +1,156 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Excalidraw, exportToBlob } from '@excalidraw/excalidraw';
-import '@excalidraw/excalidraw/index.css';
-import { initBridge, emit, type BridgeInit } from './bridge';
-import { getPage, savePage } from './api';
-import { SaveLoop } from './save_loop';
+import { type MutableRefObject, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ApiError, BoardApi, type PageInfo } from './api';
+import { PageMenu } from './BoardBar';
+import { type CanvasInit, HostBridge, type Theme } from './bridge';
+import { PageCanvas } from './PageCanvas';
+import './styles.css';
 
-// scene JSON（v1 不含 files/嵌圖）
-const serializeScene = (api: any): string =>
-  JSON.stringify({ type: 'excalidraw', version: 2, elements: api.getSceneElements() });
+type Leave = MutableRefObject<() => Promise<boolean>>;
 
-const toBase64 = (s: string): string => btoa(unescape(encodeURIComponent(s)));
-const fromBase64 = (b: string): string => decodeURIComponent(escape(atob(b)));
+const RETRY_MS = 3_000;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function Notice({ children }: { children: ReactNode }) {
+  return <div className="notice">{children}</div>;
+}
 
 export default function App() {
-  const apiRef = useRef<any>(null);
-  const initRef = useRef<BridgeInit | null>(null);
-  const loopRef = useRef<SaveLoop | null>(null);
-  const lastThumbAtRef = useRef(0);
-  const firstChangeSeenRef = useRef(false);
-  const [phase, setPhase] = useState<'waiting' | 'loading' | 'ready' | 'loadFailed'>('waiting');
-  const [initialData, setInitialData] = useState<any>(null);
-  const [stylusOnly, setStylusOnly] = useState(false);
-  const stylusOnlyRef = useRef(false);
-  const [sync, setSync] = useState<'saved' | 'dirty' | 'error'>('saved');
+  // undefined＝還沒連；null＝沒有宿主
+  const [bridge, setBridge] = useState<HostBridge | null | undefined>(undefined);
+  const [init, setInit] = useState<CanvasInit | null>(null);
+  const [theme, setTheme] = useState<Theme>('light');
+  const leave: Leave = useRef(async () => true);
 
-  const load = async (init: BridgeInit) => {
-    setPhase('loading');
+  useEffect(() => {
+    const connected = HostBridge.connect({
+      onInit: (received) => {
+        setTheme(received.theme);
+        setInit(received);
+      },
+      onTheme: setTheme,
+      onFlush: () => leave.current(),
+    });
+    setBridge(connected);
+    return () => connected?.close();
+  }, []);
+
+  return (
+    <div className="app" data-theme={theme}>
+      {bridge === null ? (
+        <Notice>請從 Oidea 打開白板。</Notice>
+      ) : bridge && init ? (
+        <Board bridge={bridge} init={init} theme={theme} leave={leave} />
+      ) : (
+        <Notice>載入中…</Notice>
+      )}
+    </div>
+  );
+}
+
+function Board({ bridge, init, theme, leave }: { bridge: HostBridge; init: CanvasInit; theme: Theme; leave: Leave }) {
+  const board = useMemo(() => new BoardApi(init.apiBase, init.boardId, () => bridge.token()), [bridge, init]);
+  const [pages, setPages] = useState<readonly PageInfo[]>([]);
+  const [pageId, setPageId] = useState(init.pageId);
+  /** 第幾次打開頁面；同一頁也可能要重新打開。 */
+  const [visit, setVisit] = useState(0);
+  const [gone, setGone] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const closed = useRef(false);
+
+  /** 重新拿頁面清單。拿不到（網路問題）回 null；白板不在了或沒有權限回空的。 */
+  const refresh = useCallback(async (): Promise<PageInfo[] | null> => {
     try {
-      const page = await getPage(init);
-      let scene: any = { elements: [] };
-      if (page.drawing) scene = JSON.parse(fromBase64(page.drawing));
-      firstChangeSeenRef.current = false; // 重試載入也要重置：下一次掛載 initialData 仍會有一次無筆畫的 onChange
-      setInitialData({ elements: scene.elements ?? [] });
-      setPhase('ready');
+      const next = await board.pages();
+      setPages(next);
+      return next;
+    } catch (err) {
+      if (!(err instanceof ApiError && (err.status === 403 || err.status === 404))) return null;
+      setGone(true);
+      return [];
+    }
+  }, [board]);
+
+  /** 重新拿頁面清單，拿到為止。 */
+  const reload = useCallback(async (): Promise<PageInfo[]> => {
+    for (;;) {
+      const next = await refresh();
+      if (next || closed.current) return next ?? [];
+      await sleep(RETRY_MS);
+    }
+  }, [refresh]);
+
+  useEffect(() => {
+    closed.current = false;
+    void reload();
+    return () => void (closed.current = true);
+  }, [reload]);
+
+  const show = (page: PageInfo) => {
+    setProblem(null);
+    setPageId(page.id);
+    setVisit((n) => n + 1);
+    bridge.send({ type: 'pageChanged', pageId: page.id, format: page.format });
+  };
+
+  const open = async (page: PageInfo) => {
+    await leave.current();
+    show(page);
+  };
+
+  const add = async () => {
+    try {
+      const page = await board.addPage();
+      await refresh();
+      await open(page);
     } catch {
-      // 載入失敗絕不進編輯 —— 空白場景 + 自動存檔會覆寫伺服器內容
-      setPhase('loadFailed');
+      setProblem('沒有新增成功，請稍後再試。');
     }
   };
 
-  useEffect(() => {
-    initBridge((init) => {
-      initRef.current = init;
-      loopRef.current = new SaveLoop({
-        save: async () => {
-          const api = apiRef.current;
-          const at = initRef.current;
-          if (!api || !at) return false;
-          try {
-            const drawing = toBase64(serializeScene(api));
-            let thumbnail: string | undefined;
-            if (Date.now() - lastThumbAtRef.current > 30000) {
-              const blob = await exportToBlob({
-                elements: api.getSceneElements(),
-                // SPIKE.md：整包 api.getAppState() 的 exportScale 預設跟隨 devicePixelRatio，
-                // 高 DPR 裝置會讓輸出遠超過 maxWidthOrHeight 的直覺上限（實測 DPR=2 產出
-                // 680x200 而非 ≤512）。強制 exportScale: 1 讓 maxWidthOrHeight 真正生效。
-                appState: { ...api.getAppState(), exportScale: 1 },
-                files: api.getFiles(),
-                mimeType: 'image/png',
-                maxWidthOrHeight: 512,
-              });
-              const buf = new Uint8Array(await blob.arrayBuffer());
-              let bin = '';
-              buf.forEach((b) => (bin += String.fromCharCode(b)));
-              thumbnail = btoa(bin);
-            }
-            await savePage(at, drawing, thumbnail);
-            if (thumbnail) lastThumbAtRef.current = Date.now();
-            return true;
-          } catch {
-            return false;
-          }
-        },
-      });
-      loopRef.current.onState = (s) => {
-        if (s === 'saved') { setSync('saved'); emit('saved'); }
-        else if (s === 'error') { setSync('error'); emit('error'); }
-        else if (s === 'dirty') { setSync('dirty'); emit('dirty'); }
-      };
-      void load(init);
-    });
+  /** 這一頁被刪掉，或自己不能再看這個白板了：看清單決定是哪一種。 */
+  const removed = async () => {
+    const index = pages.findIndex((page) => page.id === pageId);
+    const left = await reload();
+    // 其實還在（例如剛被重新加回工作空間）：過一下再打開同一頁
+    const same = left.find((page) => page.id === pageId);
+    if (same) await sleep(RETRY_MS);
+    const next = same ?? left[Math.min(Math.max(index, 0), left.length - 1)];
+    if (next && !closed.current) show(next);
+  };
 
-    const forceSave = () => void loopRef.current?.flush();
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') forceSave();
-    };
-    window.addEventListener('pagehide', forceSave);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      window.removeEventListener('pagehide', forceSave);
-      document.removeEventListener('visibilitychange', onVisibility);
-      loopRef.current?.dispose();
-    };
-  }, []);
+  if (gone) return <Notice>這個白板已經被刪除，或你沒有權限查看。</Notice>;
 
-  // stylusOnly：capture 阶段擋掉非 pen 的「落墨」——手指仍可平移/縮放（Excalidraw 多指手勢不經此路徑）
-  useEffect(() => {
-    stylusOnlyRef.current = stylusOnly;
-  }, [stylusOnly]);
-  useEffect(() => {
-    const guard = (e: PointerEvent) => {
-      if (!stylusOnlyRef.current) return;
-      if (e.pointerType === 'touch' && e.isPrimary) {
-        e.stopPropagation();
-        e.preventDefault();
-      }
-    };
-    const root = document.getElementById('root')!;
-    root.addEventListener('pointerdown', guard, { capture: true });
-    return () => root.removeEventListener('pointerdown', guard, { capture: true });
-  }, []);
-
-  if (phase === 'waiting' || phase === 'loading') {
-    return <p style={{ padding: 16 }}>載入中…</p>;
-  }
-  if (phase === 'loadFailed') {
+  const navigation = {
+    pages,
+    pageId,
+    onOpen: (page: PageInfo) => void open(page),
+    onAdd: () => void add(),
+    onRefresh: () => void refresh(),
+  };
+  const page = pages.find((p) => p.id === pageId);
+  if (page && page.format !== 'excalidraw') {
     return (
-      <div style={{ padding: 16 }}>
-        <p>頁面載入失敗</p>
-        <button onClick={() => initRef.current && load(initRef.current)}>重試</button>
+      <div className="handwriting">
+        <div className="board-bar">
+          <PageMenu {...navigation} />
+        </div>
+        {page.thumbnailUrl ? <img src={board.urlOf(page.thumbnailUrl)} alt="這一頁的縮圖" /> : null}
+        <p>這一頁是 iPad 手寫筆跡，要用 iPad 的 App 編輯，這裡只能看縮圖。</p>
+        {problem && <p role="alert">{problem}</p>}
       </div>
     );
   }
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
-      <div style={{ display: 'flex', gap: 8, padding: 4, fontSize: 12, alignItems: 'center' }}>
-        <label>
-          <input type="checkbox" checked={stylusOnly} onChange={(e) => setStylusOnly(e.target.checked)} />
-          僅觸控筆（防手掌）
-        </label>
-        <span>{sync === 'saved' ? '已儲存' : sync === 'dirty' ? '編輯中…' : '⚠️ 未同步，重試中'}</span>
-      </div>
-      <div style={{ flex: 1 }}>
-        <Excalidraw
-          excalidrawAPI={(api) => (apiRef.current = api)}
-          initialData={initialData}
-          onChange={() => {
-            if (!firstChangeSeenRef.current) {
-              firstChangeSeenRef.current = true; // Excalidraw 掛載 initialData 的首次 onChange 不算筆畫
-              return;
-            }
-            loopRef.current?.markDirty();
-          }}
-        />
-      </div>
-    </div>
+    <PageCanvas
+      key={`${pageId}/${visit}`}
+      bridge={bridge}
+      init={init}
+      board={board}
+      theme={theme}
+      navigation={navigation}
+      leave={leave}
+      problem={problem}
+      onRemoved={() => void removed()}
+    />
   );
 }
