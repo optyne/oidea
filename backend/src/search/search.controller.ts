@@ -26,7 +26,7 @@ export class SearchController {
     const types = new Set(
       (typesCsv?.trim() || 'messages,tasks,pages,files').split(',').map((t) => t.trim()),
     );
-    const perTypeLimit = limit ? Math.min(Math.max(parseInt(limit, 10), 1), 20) : 5;
+    const perTypeLimit = Math.min(Math.max(parseInt(limit ?? '', 10) || 5, 1), 20);
     return this.svc.search(req.user.userId, workspaceId, q ?? '', types, perTypeLimit);
   }
 }

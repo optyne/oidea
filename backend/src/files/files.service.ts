@@ -1,165 +1,150 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  Injectable,
-  Logger,
-  NotFoundException,
-  ServiceUnavailableException,
-} from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import { randomUUID } from 'crypto';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { File as FileRow, Prisma } from '@prisma/client';
+import { ChannelAccessService } from '../channels/channel-access.service';
 import { PrismaService } from '../common/prisma.service';
-import * as Minio from 'minio';
+import { cleanQuery, likeLiteral } from '../search/like';
+import { FileDto, FilePresenter } from '../storage/file-presenter';
+import { StorageService } from '../storage/storage.service';
+import { channelDisplayName, channelLabelSelect } from './channel-label';
+import { cleanFileName, legacyObjectKey } from './file-content';
 
+export type FileCategory = 'all' | 'image' | 'pdf' | 'doc' | 'video' | 'audio' | 'other';
+
+/** 上傳時要放在哪裡；都沒給就是放進檔案庫，整個工作空間看得到。 */
+export interface UploadTarget {
+  /** 給了就只有看得到這個頻道的人能看；上傳的人要能在這個頻道發言。 */
+  channelId?: string;
+  taskId?: string;
+  folderPath?: string;
+}
+
+/** 檔案庫（browse）的一筆。 */
+export interface FileLibraryItem extends FileDto {
+  uploader: { id: string; username: string; displayName: string; avatarUrl: string | null };
+  channel: { id: string; displayName: string } | null;
+}
+
+/**
+ * 檔案的權限與資料。內容本身（簽章網址）在 FileContentController。
+ *
+ * 看得到一個檔案 = 是工作空間成員，而且檔案沒有指定頻道、或看得到那個頻道。
+ * 回給客戶端的一律是 FileDto；它的網址不再檢查身分，所以只能替呼叫者看得到的檔案產生。
+ */
 @Injectable()
 export class FilesService {
   private readonly logger = new Logger(FilesService.name);
-  private minioClient: Minio.Client;
-  private bucket: string;
-  /** MinIO 連線成功才會 true；否則檔案 API 回 503，其他模組不受影響。 */
-  private minioReady = false;
 
   constructor(
-    private prisma: PrismaService,
-    private configService: ConfigService,
-  ) {
-    this.bucket = this.configService.get('MINIO_BUCKET', 'oidea-uploads');
-    this.minioClient = new Minio.Client({
-      endPoint: this.configService.get('MINIO_ENDPOINT', 'localhost'),
-      port: this.configService.get<number>('MINIO_PORT', 9000),
-      useSSL: false,
-      accessKey: this.configService.get('MINIO_ACCESS_KEY', 'oidea_minio'),
-      secretKey: this.configService.get('MINIO_SECRET_KEY', 'oidea_minio_secret_dev'),
-    });
+    private readonly prisma: PrismaService,
+    private readonly channels: ChannelAccessService,
+    private readonly storage: StorageService,
+    private readonly presenter: FilePresenter,
+  ) {}
 
-    // 初始化是非同步的，失敗不要讓 Nest crash —— 只 log 警告，讓其他模組繼續跑。
-    this.ensureBucket().catch((err) => {
-      this.logger.warn(
-        `MinIO 初始化失敗（檔案上傳功能暫時不可用）：${(err as Error).message}`,
-      );
-    });
-  }
+  // ─────────── 上傳 ───────────
 
-  private async ensureBucket() {
-    const exists = await this.minioClient.bucketExists(this.bucket);
-    if (!exists) {
-      await this.minioClient.makeBucket(this.bucket);
+  /** 使用者上傳檔案。 */
+  async saveUpload(
+    userId: string,
+    workspaceId: string,
+    file: Express.Multer.File | undefined,
+    target: UploadTarget = {},
+  ): Promise<FileDto> {
+    await this.assertMember(userId, workspaceId);
+    if (!file) throw new BadRequestException('沒有收到檔案');
+    if (target.channelId) {
+      const { channel } = await this.channels.assertCanPost(userId, target.channelId);
+      if (channel.workspaceId !== workspaceId) throw new ForbiddenException('頻道不屬於此工作空間');
     }
-    this.minioReady = true;
-    this.logger.log(`MinIO 連線成功，bucket=${this.bucket}`);
-  }
-
-  /** 呼叫者必須是該工作空間成員，否則 403；沒帶 workspaceId 回 400。 */
-  private async assertMember(userId: string, workspaceId: string) {
-    if (!workspaceId) throw new BadRequestException('缺少 workspaceId');
-    const member = await this.prisma.workspaceMember.findUnique({
-      where: { workspaceId_userId: { workspaceId, userId } },
-      select: { role: true },
+    if (target.taskId) await this.assertTaskInWorkspace(target.taskId, workspaceId);
+    return this.store(userId, workspaceId, file, {
+      channelId: target.channelId || null,
+      taskId: target.taskId || null,
+      folderPath: this.normalizeFolderPath(target.folderPath),
     });
-    if (!member) throw new ForbiddenException('非此工作空間成員');
-  }
-
-  /** 取檔案並確認呼叫者是檔案所屬工作空間的成員。 */
-  private async getFileForMember(userId: string, id: string) {
-    const file = await this.prisma.file.findUnique({ where: { id } });
-    if (!file) throw new NotFoundException('檔案不存在');
-    await this.assertMember(userId, file.workspaceId);
-    return file;
   }
 
   /**
-   * 上傳時指定的 task／message 必須屬於同一個工作空間（task 經 project、message 經 channel），
-   * 否則 403；不存在也回 403（不透露別的工作空間有什麼）。
+   * 系統自己產生的檔，不出現在檔案庫與搜尋。目前只有白板縮圖在用；
+   * 白板改成把縮圖存在固定路徑之後就沒有人呼叫，可以整個拿掉。
    */
-  private async assertAttachTargetsInWorkspace(workspaceId: string, messageId?: string, taskId?: string) {
-    if (taskId) {
-      const task = await this.prisma.task.findUnique({
-        where: { id: taskId },
-        select: { project: { select: { workspaceId: true } } },
-      });
-      if (task?.project?.workspaceId !== workspaceId) {
-        throw new ForbiddenException('任務不屬於此工作空間');
-      }
-    }
-    if (messageId) {
-      const message = await this.prisma.message.findUnique({
-        where: { id: messageId },
-        select: { channel: { select: { workspaceId: true } } },
-      });
-      if (message?.channel?.workspaceId !== workspaceId) {
-        throw new ForbiddenException('訊息不屬於此工作空間');
-      }
-    }
+  async upload(userId: string, workspaceId: string, file: Express.Multer.File): Promise<FileDto> {
+    await this.assertMember(userId, workspaceId);
+    return this.store(userId, workspaceId, file, { internal: true });
   }
 
-  private assertMinioReady() {
-    if (!this.minioReady) {
-      throw new ServiceUnavailableException(
-        '檔案儲存服務暫時不可用（MinIO 未連線）',
-      );
-    }
-  }
-
-  async upload(
+  /** 先存物件再寫資料列；資料列寫不進去就把物件收回來。物件路徑不放原始檔名。 */
+  private async store(
     userId: string,
     workspaceId: string,
     file: Express.Multer.File,
-    messageId?: string,
-    taskId?: string,
-    folderPath?: string,
-  ) {
-    await this.assertMember(userId, workspaceId);
-    await this.assertAttachTargetsInWorkspace(workspaceId, messageId, taskId);
-    this.assertMinioReady();
-    const key = `${workspaceId}/${Date.now()}-${file.originalname}`;
-    await this.minioClient.putObject(this.bucket, key, file.buffer, file.size, {
-      'Content-Type': file.mimetype,
-    });
-
-    const url = `${this.configService.get('MINIO_ENDPOINT')}:${this.configService.get('MINIO_PORT')}/${this.bucket}/${key}`;
-
-    return this.prisma.file.create({
-      data: {
-        workspaceId,
-        uploaderId: userId,
-        messageId,
-        taskId,
-        fileName: file.originalname,
-        fileType: file.mimetype,
-        fileSize: file.size,
-        url,
-        folderPath: this.normalizeFolderPath(folderPath),
-      },
-    });
+    extra: Pick<Prisma.FileUncheckedCreateInput, 'channelId' | 'taskId' | 'folderPath' | 'internal'>,
+  ): Promise<FileDto> {
+    const id = randomUUID();
+    const objectKey = `${workspaceId}/${id}`;
+    await this.storage.put(objectKey, file.buffer, file.mimetype);
+    try {
+      const row = await this.prisma.file.create({
+        data: {
+          id,
+          workspaceId,
+          uploaderId: userId,
+          fileName: cleanFileName(file.originalname),
+          fileType: file.mimetype,
+          fileSize: file.size,
+          url: '',
+          objectKey,
+          ...extra,
+        },
+      });
+      return this.presenter.toDto(row);
+    } catch (err) {
+      await this.removeObject(objectKey);
+      throw err;
+    }
   }
 
-  /// 正規化資料夾路徑：去首尾 `/`、折疊連續 `/`、trim。空字串視為 null（根目錄）。
-  private normalizeFolderPath(raw?: string | null): string | null {
-    if (!raw) return null;
-    const cleaned = raw
-      .trim()
-      .replace(/^\/+|\/+$/g, '')
-      .replace(/\/+/g, '/');
-    return cleaned.length > 0 ? cleaned : null;
+  // ─────────── 查詢 ───────────
+
+  async findById(userId: string, id: string): Promise<FileDto> {
+    return this.presenter.toDto(await this.findVisible(userId, id));
   }
 
-  async moveToFolder(userId: string, id: string, folderPath: string | null) {
-    await this.getFileForMember(userId, id);
-    return this.prisma.file.update({
-      where: { id },
-      data: { folderPath: this.normalizeFolderPath(folderPath) },
+  async findByWorkspace(userId: string, workspaceId: string): Promise<FileDto[]> {
+    const rows = await this.prisma.file.findMany({
+      where: await this.visibleWhere(userId, workspaceId),
+      orderBy: { createdAt: 'desc' },
+      take: 100,
     });
+    return rows.map((row) => this.presenter.toDto(row));
   }
 
-  /// 回傳工作空間中所有已使用的資料夾路徑（包含「含子資料夾」的前綴）。
+  /** 全域搜尋用：檔名含有這段字的檔案，新到舊。 */
+  async searchByName(userId: string, workspaceId: string, text: string, limit: number): Promise<FileDto[]> {
+    const rows = await this.prisma.file.findMany({
+      where: { AND: [await this.visibleWhere(userId, workspaceId), this.nameContains(text)] },
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+    });
+    return rows.map((row) => this.presenter.toDto(row));
+  }
+
+  /** 任務的附件，只列呼叫者看得到的；不是工作空間成員就一個都沒有。 */
+  async listForTask(userId: string, workspaceId: string, taskId: string): Promise<FileDto[]> {
+    if (!(await this.roleIn(userId, workspaceId))) return [];
+    const rows = await this.prisma.file.findMany({
+      where: { AND: [await this.visibleWhere(userId, workspaceId), { taskId }] },
+      orderBy: { createdAt: 'asc' },
+    });
+    return rows.map((row) => this.presenter.toDto(row));
+  }
+
+  /// 回傳看得到的檔案用到的所有資料夾路徑（包含「含子資料夾」的前綴）。
   /// 例：檔案 A 在 `work/2026/Q2` → 回傳 `['work', 'work/2026', 'work/2026/Q2']`。
   async listFolders(userId: string, workspaceId: string): Promise<string[]> {
-    await this.assertMember(userId, workspaceId);
     const rows = await this.prisma.file.findMany({
-      where: {
-        workspaceId,
-        deletedAt: null,
-        folderPath: { not: null },
-      },
+      where: { AND: [await this.visibleWhere(userId, workspaceId), { folderPath: { not: null } }] },
       select: { folderPath: true },
       distinct: ['folderPath'],
     });
@@ -173,40 +158,6 @@ export class FilesService {
       }
     }
     return Array.from(all).sort();
-  }
-
-  async findById(userId: string, id: string) {
-    return this.getFileForMember(userId, id);
-  }
-
-  async delete(userId: string, id: string) {
-    const file = await this.getFileForMember(userId, id);
-
-    const key = file.url.split(`/${this.bucket}/`)[1];
-    if (key && this.minioReady) {
-      try {
-        await this.minioClient.removeObject(this.bucket, key);
-      } catch (err) {
-        // MinIO 移除失敗不擋 DB 軟刪；之後可補 GC
-        this.logger.warn(
-          `MinIO 移除物件失敗：${(err as Error).message}`,
-        );
-      }
-    }
-
-    return this.prisma.file.update({
-      where: { id },
-      data: { deletedAt: new Date() },
-    });
-  }
-
-  async findByWorkspace(userId: string, workspaceId: string) {
-    await this.assertMember(userId, workspaceId);
-    return this.prisma.file.findMany({
-      where: { workspaceId, deletedAt: null },
-      orderBy: { createdAt: 'desc' },
-      take: 100,
-    });
   }
 
   /**
@@ -225,7 +176,7 @@ export class FilesService {
     userId: string,
     workspaceId: string,
     opts: {
-      type?: 'all' | 'image' | 'pdf' | 'doc' | 'video' | 'audio' | 'other';
+      type?: FileCategory;
       search?: string;
       limit?: number;
       offset?: number;
@@ -233,93 +184,186 @@ export class FilesService {
        *  其它字串 = 此資料夾及子資料夾（前綴比對）。 */
       folderPath?: string;
     } = {},
-  ) {
-    await this.assertMember(userId, workspaceId);
-    const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
-    const offset = Math.max(opts.offset ?? 0, 0);
-    const q = opts.search?.trim();
-    const folder = opts.folderPath === undefined
-      ? undefined
-      : this.normalizeFolderPath(opts.folderPath);
+  ): Promise<{ items: FileLibraryItem[]; total: number; limit: number; offset: number }> {
+    const limit = Math.min(Math.max(opts.limit || 50, 1), 200);
+    const offset = Math.max(opts.offset || 0, 0);
+    const q = cleanQuery(opts.search ?? '');
 
-    // MIME 篩選條件映射到 Prisma where
-    const typeWhere = (() => {
-      switch (opts.type) {
-        case 'image':
-          return { fileType: { startsWith: 'image/' } };
-        case 'pdf':
-          return { fileType: 'application/pdf' };
-        case 'video':
-          return { fileType: { startsWith: 'video/' } };
-        case 'audio':
-          return { fileType: { startsWith: 'audio/' } };
-        case 'doc':
-          return {
-            OR: [
-              { fileType: { startsWith: 'text/' } },
-              // Office 系列
-              { fileType: { contains: 'officedocument' } },
-              { fileType: { contains: 'msword' } },
-              { fileType: { contains: 'ms-excel' } },
-              { fileType: { contains: 'ms-powerpoint' } },
-              { fileType: { contains: 'opendocument' } },
-              { fileType: 'application/rtf' },
-            ],
-          };
-        case 'other':
-          return {
-            AND: [
-              { fileType: { not: { startsWith: 'image/' } } },
-              { fileType: { not: { startsWith: 'video/' } } },
-              { fileType: { not: { startsWith: 'audio/' } } },
-              { fileType: { not: { startsWith: 'text/' } } },
-              { fileType: { not: 'application/pdf' } },
-              { fileType: { not: { contains: 'officedocument' } } },
-              { fileType: { not: { contains: 'msword' } } },
-              { fileType: { not: { contains: 'ms-excel' } } },
-              { fileType: { not: { contains: 'ms-powerpoint' } } },
-              { fileType: { not: { contains: 'opendocument' } } },
-              { fileType: { not: 'application/rtf' } },
-            ],
-          };
-        default:
-          return {};
-      }
-    })();
-
-    const folderWhere = (() => {
-      if (folder === undefined) return {};
-      if (folder === null) return { folderPath: null };
-      // 此資料夾或其子資料夾：精確等於 `folder`，或以 `folder/` 開頭。
-      return {
-        OR: [
-          { folderPath: folder },
-          { folderPath: { startsWith: `${folder}/` } },
-        ],
-      };
-    })();
-
-    const where: any = {
-      workspaceId,
-      deletedAt: null,
-      ...typeWhere,
-      ...folderWhere,
-      ...(q ? { fileName: { contains: q, mode: 'insensitive' } } : {}),
+    // 每個條件各自可能有 OR，一律用 AND 疊起來，不要攤平在同一層互相蓋掉
+    const where: Prisma.FileWhereInput = {
+      AND: [
+        await this.visibleWhere(userId, workspaceId),
+        this.inCategory(opts.type),
+        opts.folderPath === undefined ? {} : this.inFolder(opts.folderPath),
+        q ? this.nameContains(q) : {},
+      ],
     };
 
-    const [items, total] = await Promise.all([
+    const [rows, total] = await Promise.all([
       this.prisma.file.findMany({
         where,
         orderBy: { createdAt: 'desc' },
         take: limit,
         skip: offset,
         include: {
-          uploader: { select: { id: true, displayName: true, avatarUrl: true } },
+          uploader: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+          channel: { select: channelLabelSelect(userId) },
         },
       }),
       this.prisma.file.count({ where }),
     ]);
 
+    const items = rows.map((row) => ({
+      ...this.presenter.toDto(row),
+      uploader: row.uploader,
+      channel: row.channel && { id: row.channel.id, displayName: channelDisplayName(row.channel) },
+    }));
     return { items, total, limit, offset };
+  }
+
+  // ─────────── 移動與刪除 ───────────
+
+  async moveToFolder(userId: string, id: string, folderPath: string | null): Promise<FileDto> {
+    await this.findVisible(userId, id);
+    const row = await this.prisma.file.update({
+      where: { id },
+      data: { folderPath: this.normalizeFolderPath(folderPath) },
+    });
+    return this.presenter.toDto(row);
+  }
+
+  /** 上傳者本人，或工作空間 owner／admin；兩種都要看得到這個檔案。 */
+  async delete(userId: string, id: string): Promise<FileDto> {
+    const file = await this.findVisible(userId, id);
+    if (file.uploaderId !== userId) {
+      const role = await this.assertMember(userId, file.workspaceId);
+      if (role !== 'owner' && role !== 'admin') {
+        throw new ForbiddenException('只有上傳者或工作空間管理員可以刪除檔案');
+      }
+    }
+    const row = await this.prisma.file.update({ where: { id }, data: { deletedAt: new Date() } });
+    const key = file.objectKey ?? legacyObjectKey(file.url, this.storage.bucket);
+    if (key) await this.removeObject(key);
+    return this.presenter.toDto(row);
+  }
+
+  // ─────────── 權限 ───────────
+
+  /**
+   * 「這個人在這個工作空間看得到的檔案」的唯一條件：列表、資料夾、單筆、移動、刪除、搜尋、任務附件
+   * 都從這裡拿，不要各自再寫一套。檔案表沒有連到成員，所以成員身分在這裡先查，不是成員就 403。
+   */
+  private async visibleWhere(userId: string, workspaceId: string): Promise<Prisma.FileWhereInput> {
+    await this.assertMember(userId, workspaceId);
+    return {
+      workspaceId,
+      deletedAt: null,
+      internal: false,
+      OR: [{ channelId: null }, { channel: this.channels.readableWhere(userId) }],
+    };
+  }
+
+  /** 單筆：不存在、已刪除、在看不到的頻道裡，都回 404（不透露有這個檔案）；不是工作空間成員回 403。 */
+  private async findVisible(userId: string, id: string): Promise<FileRow> {
+    const target = await this.prisma.file.findUnique({ where: { id }, select: { workspaceId: true } });
+    if (!target) throw new NotFoundException('檔案不存在');
+    const file = await this.prisma.file.findFirst({
+      where: { AND: [await this.visibleWhere(userId, target.workspaceId), { id }] },
+    });
+    if (!file) throw new NotFoundException('檔案不存在');
+    return file;
+  }
+
+  private async roleIn(userId: string, workspaceId: string): Promise<string | null> {
+    const member = await this.prisma.workspaceMember.findUnique({
+      where: { workspaceId_userId: { workspaceId, userId } },
+      select: { role: true },
+    });
+    return member?.role ?? null;
+  }
+
+  /** 呼叫者必須是該工作空間成員，否則 403；沒帶 workspaceId 回 400。回傳他的角色。 */
+  private async assertMember(userId: string, workspaceId: string): Promise<string> {
+    if (!workspaceId) throw new BadRequestException('缺少 workspaceId');
+    const role = await this.roleIn(userId, workspaceId);
+    if (!role) throw new ForbiddenException('非此工作空間成員');
+    return role;
+  }
+
+  /** 任務必須屬於同一個工作空間，否則 403；不存在也回 403（不透露別的工作空間有什麼）。 */
+  private async assertTaskInWorkspace(taskId: string, workspaceId: string): Promise<void> {
+    const task = await this.prisma.task.findUnique({
+      where: { id: taskId },
+      select: { project: { select: { workspaceId: true } } },
+    });
+    if (task?.project?.workspaceId !== workspaceId) throw new ForbiddenException('任務不屬於此工作空間');
+  }
+
+  // ─────────── 查詢條件與小工具 ───────────
+
+  private nameContains(text: string): Prisma.FileWhereInput {
+    return { fileName: { contains: likeLiteral(text), mode: 'insensitive' } };
+  }
+
+  private inFolder(raw: string): Prisma.FileWhereInput {
+    const folder = this.normalizeFolderPath(raw);
+    if (folder === null) return { folderPath: null };
+    // 此資料夾或其子資料夾：精確等於 `folder`，或以 `folder/` 開頭。
+    return { OR: [{ folderPath: folder }, { folderPath: { startsWith: likeLiteral(`${folder}/`) } }] };
+  }
+
+  private inCategory(type?: FileCategory): Prisma.FileWhereInput {
+    const image: Prisma.FileWhereInput = { fileType: { startsWith: 'image/' } };
+    const video: Prisma.FileWhereInput = { fileType: { startsWith: 'video/' } };
+    const audio: Prisma.FileWhereInput = { fileType: { startsWith: 'audio/' } };
+    const pdf: Prisma.FileWhereInput = { fileType: 'application/pdf' };
+    const doc: Prisma.FileWhereInput = {
+      OR: [
+        { fileType: { startsWith: 'text/' } },
+        // Office 系列
+        { fileType: { contains: 'officedocument' } },
+        { fileType: { contains: 'msword' } },
+        { fileType: { contains: 'ms-excel' } },
+        { fileType: { contains: 'ms-powerpoint' } },
+        { fileType: { contains: 'opendocument' } },
+        { fileType: 'application/rtf' },
+      ],
+    };
+    switch (type) {
+      case 'image':
+        return image;
+      case 'video':
+        return video;
+      case 'audio':
+        return audio;
+      case 'pdf':
+        return pdf;
+      case 'doc':
+        return doc;
+      case 'other':
+        return { NOT: { OR: [image, video, audio, pdf, doc] } };
+      default:
+        return {};
+    }
+  }
+
+  /// 正規化資料夾路徑：去首尾 `/`、折疊連續 `/`、trim。空字串視為 null（根目錄）。
+  private normalizeFolderPath(raw?: string | null): string | null {
+    if (typeof raw !== 'string') return null;
+    const cleaned = raw
+      .replace(/[\p{Cc}\p{Cs}]/gu, '')
+      .trim()
+      .replace(/^\/+|\/+$/g, '')
+      .replace(/\/+/g, '/');
+    return cleaned.length > 0 ? cleaned : null;
+  }
+
+  /** 物件刪不掉不擋使用者的操作：資料列已經決定看不看得到，留下的物件只是佔空間。 */
+  private async removeObject(key: string): Promise<void> {
+    try {
+      await this.storage.remove(key);
+    } catch (err) {
+      this.logger.warn(`物件刪除失敗（${key}）：${(err as Error).message}`);
+    }
   }
 }

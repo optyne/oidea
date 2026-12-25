@@ -2,7 +2,8 @@ import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
-import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { throttleOptions, UserThrottlerGuard } from './common/user-throttler.guard';
 import { PrismaModule } from './common/prisma.module';
 import { RedisModule } from './common/redis.module';
 import { AuthModule } from './auth/auth.module';
@@ -38,11 +39,8 @@ import { EmployeesModule } from './employees/employees.module';
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
     ScheduleModule.forRoot(),
-    // 全域速率限制；auth 等敏感端點另以 @Throttle() 覆寫更嚴格的額度
-    ThrottlerModule.forRoot([
-      { name: 'short', ttl: 1000, limit: 20 },   // 突發：單秒 20 次
-      { name: 'default', ttl: 60_000, limit: 120 }, // 一般：每分鐘 120 次
-    ]),
+    // 全域速率限制（登入的人按使用者算，其他按 IP）；auth 等敏感端點另以 @Throttle() 覆寫更嚴格的額度
+    ThrottlerModule.forRoot(throttleOptions()),
     PrismaModule,
     RedisModule,
     AuditModule,
@@ -74,6 +72,6 @@ import { EmployeesModule } from './employees/employees.module';
     SpreadsheetsModule,
     AiModule,
   ],
-  providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
+  providers: [{ provide: APP_GUARD, useClass: UserThrottlerGuard }],
 })
 export class AppModule {}

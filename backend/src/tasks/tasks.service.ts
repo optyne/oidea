@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/commo
 import { PrismaService } from '../common/prisma.service';
 import { addRecurrence, RecurrenceRule } from '../common/recurrence';
 import { AutomationEngine } from '../automation/automation.engine';
+import { FilesService } from '../files/files.service';
 import { CreateTaskDto } from './dto/create-task.dto';
 import { UpdateTaskDto } from './dto/update-task.dto';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -13,6 +14,7 @@ export class TasksService {
     private prisma: PrismaService,
     private automation: AutomationEngine,
     private readonly notifications: NotificationsService,
+    private readonly files: FilesService,
   ) {}
 
   async create(userId: string, dto: CreateTaskDto) {
@@ -92,11 +94,13 @@ export class TasksService {
           orderBy: { createdAt: 'desc' },
           take: 20,
         },
-        files: true,
+        project: { select: { workspaceId: true } },
       },
     });
     if (!task) throw new NotFoundException('任務不存在');
-    return task;
+    // project 只用來查附件的權限，不回給客戶端
+    const { project, ...detail } = task;
+    return { ...detail, files: await this.files.listForTask(userId, project.workspaceId, id) };
   }
 
   async update(userId: string, id: string, dto: UpdateTaskDto) {
