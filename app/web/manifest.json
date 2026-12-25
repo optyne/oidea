@@ -1,12 +1,12 @@
 {
-    "name": "oidea",
-    "short_name": "oidea",
+    "name": "Oidea",
+    "short_name": "Oidea",
+    "lang": "zh-Hant-TW",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
-    "orientation": "portrait-primary",
+    "background_color": "#F5F5FA",
+    "theme_color": "#4F46E5",
+    "description": "公司內部聊天與白板",
     "prefer_related_applications": false,
     "icons": [
         {
