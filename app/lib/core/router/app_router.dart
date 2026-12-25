@@ -13,11 +13,7 @@ import '../../features/project/presentation/pages/board_page.dart';
 import '../../features/project/presentation/pages/task_detail_page.dart';
 import '../../features/meeting/presentation/pages/meeting_home_page.dart';
 import '../../features/meeting/presentation/pages/meeting_room_page.dart';
-import '../../features/whiteboard/presentation/pages/whiteboard_home_page.dart';
-import '../../features/whiteboard/presentation/pages/whiteboard_canvas_page.dart';
-import '../../features/whiteboard/presentation/pages/whiteboard_pages_page.dart';
-import '../../features/whiteboard/presentation/pages/whiteboard_pencil_page.dart';
-import '../../features/whiteboard/presentation/pages/whiteboard_excalidraw_page.dart';
+import '../../features/whiteboard/whiteboard_routes.dart';
 import '../../features/erp/presentation/pages/erp_home_page.dart';
 import '../../features/erp/presentation/pages/attendance_page.dart';
 import '../../features/erp/presentation/pages/expenses_page.dart';
@@ -140,38 +136,7 @@ final routerProvider = Provider<GoRouter>((ref) {
                 ),
               ],
             ),
-          GoRoute(
-            path: '/whiteboard',
-            builder: (context, state) => const WhiteboardHomePage(),
-            routes: [
-              GoRoute(
-                path: 'canvas/:boardId',
-                builder: (context, state) => WhiteboardCanvasPage(
-                  boardId: state.pathParameters['boardId']!,
-                ),
-              ),
-              GoRoute(
-                path: 'pages/:boardId',
-                builder: (context, state) => WhiteboardPagesPage(
-                  boardId: state.pathParameters['boardId']!,
-                ),
-              ),
-              GoRoute(
-                path: 'pencil/:boardId/:pageId',
-                builder: (context, state) => WhiteboardPencilPage(
-                  boardId: state.pathParameters['boardId']!,
-                  pageId: state.pathParameters['pageId']!,
-                ),
-              ),
-              GoRoute(
-                path: 'excalidraw/:boardId/:pageId',
-                builder: (context, state) => WhiteboardExcalidrawPage(
-                  boardId: state.pathParameters['boardId']!,
-                  pageId: state.pathParameters['pageId']!,
-                ),
-              ),
-            ],
-          ),
+          whiteboardRoute(ref),
           GoRoute(
             path: '/notes',
             builder: (context, state) => const NotesHomePage(),

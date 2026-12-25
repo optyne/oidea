@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -7,9 +6,10 @@ import '../../../../core/network/api_client.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../shared/widgets/common_widgets.dart';
 import '../../providers/whiteboard_provider.dart';
+import '../widgets/board_actions.dart';
 
-/// 一本筆記本（Whiteboard）內的頁面縮圖格。
-/// 舊白板（無頁面、data.canvasItems 有東西）顯示「開啟舊畫布」入口。
+/// 管理一個白板的頁：換順序、刪除、新增（iPad 可以加手寫頁）。
+/// 平常打開白板直接進畫布，不會經過這裡。
 class WhiteboardPagesPage extends ConsumerWidget {
   const WhiteboardPagesPage({super.key, required this.boardId});
 
@@ -17,70 +17,22 @@ class WhiteboardPagesPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final boardAsync = ref.watch(whiteboardProvider(boardId));
+    final board = ref.watch(whiteboardProvider(boardId)).valueOrNull;
     final pagesAsync = ref.watch(whiteboardPagesProvider(boardId));
-    final legacyItems =
-        ((boardAsync.value?['data'] as Map<String, dynamic>?)?['canvasItems'] as List?) ?? [];
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(boardAsync.value?['title'] as String? ?? '筆記本'),
-        actions: [
-          if (legacyItems.isNotEmpty)
-            IconButton(
-              icon: const Icon(Icons.history),
-              tooltip: '開啟舊畫布',
-              onPressed: () => context.go('/whiteboard/canvas/$boardId'),
-            ),
-        ],
-      ),
-      floatingActionButton: GestureDetector(
-        onLongPress: () async {
-          if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
-          final pick = await showModalBottomSheet<String>(
-            context: context,
-            builder: (context) => SafeArea(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ListTile(
-                      leading: const Icon(Icons.draw),
-                      title: const Text('手寫頁（Apple Pencil）'),
-                      onTap: () => Navigator.pop(context, 'pencilkit')),
-                  ListTile(
-                      leading: const Icon(Icons.devices),
-                      title: const Text('通用頁（所有裝置可編）'),
-                      onTap: () => Navigator.pop(context, 'excalidraw')),
-                ],
-              ),
-            ),
-          );
-          if (!context.mounted || pick == null) return;
-          await _createPage(context, ref, boardId, pick);
-        },
-        child: FloatingActionButton.extended(
-          icon: const Icon(Icons.add),
-          label: const Text('新增頁'),
-          onPressed: () => _createPage(
-            context,
-            ref,
-            boardId,
-            (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS)
-                ? 'pencilkit'
-                : 'excalidraw',
-          ),
-        ),
+        title: Text(board?['title'] as String? ?? '白板'),
+        // 放在標題列：右下角是整個 App 的搜尋按鈕，疊在一起會按不到
+        actions: [_AddPageButton(boardId: boardId), const SizedBox(width: OideaSpace.space4)],
       ),
       body: pagesAsync.when(
         loading: () => const LoadingWidget(),
-        error: (e, _) => AppErrorWidget(
-          message: e.toString(),
+        error: (error, _) => AppErrorWidget(
+          message: whiteboardErrorMessage(error),
           onRetry: () => ref.invalidate(whiteboardPagesProvider(boardId)),
         ),
         data: (pages) {
-          if (pages.isEmpty && legacyItems.isNotEmpty) {
-            return _LegacyBoardNotice(boardId: boardId);
-          }
           if (pages.isEmpty) {
             return const Center(child: Text('還沒有頁面 —— 按「新增頁」開始畫'));
           }
@@ -90,13 +42,15 @@ class WhiteboardPagesPage extends ConsumerWidget {
               maxCrossAxisExtent: 220,
               mainAxisSpacing: OideaSpace.space4,
               crossAxisSpacing: OideaSpace.space4,
-              childAspectRatio: 3 / 4,
+              childAspectRatio: 1,
             ),
             itemCount: pages.length,
-            itemBuilder: (context, i) {
-              final page = pages[i] as Map<String, dynamic>;
-              return _PageCard(boardId: boardId, page: page, index: i);
-            },
+            itemBuilder: (context, i) => _PageCard(
+              boardId: boardId,
+              page: pages[i] as Map<String, dynamic>,
+              index: i,
+              count: pages.length,
+            ),
           );
         },
       ),
@@ -104,39 +58,76 @@ class WhiteboardPagesPage extends ConsumerWidget {
   }
 }
 
-Future<void> _createPage(BuildContext context, WidgetRef ref, String boardId, String format) async {
-  final page = await ref.read(apiClientProvider).createWhiteboardPage(boardId, format: format);
-  ref.invalidate(whiteboardPagesProvider(boardId));
-  if (context.mounted && page['id'] != null) {
-    final route = format == 'excalidraw' ? 'excalidraw' : 'pencil';
-    context.go('/whiteboard/$route/$boardId/${page['id']}');
+void _openPage(BuildContext context, String boardId, Map<String, dynamic> page) {
+  final path = page['format'] == 'excalidraw' ? 'excalidraw' : 'pencil';
+  context.go('/whiteboard/$path/$boardId/${page['id']}');
+}
+
+class _AddPageButton extends ConsumerWidget {
+  const _AddPageButton({required this.boardId});
+
+  final String boardId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (!canEditHandwriting) {
+      return FilledButton.icon(
+        onPressed: () => _add(context, ref, 'excalidraw'),
+        icon: const Icon(Icons.add),
+        label: const Text('新增頁'),
+      );
+    }
+    return MenuAnchor(
+      menuChildren: [
+        MenuItemButton(
+          leadingIcon: const Icon(Icons.draw),
+          onPressed: () => _add(context, ref, 'pencilkit'),
+          child: const Text('手寫頁（Apple Pencil）'),
+        ),
+        MenuItemButton(
+          leadingIcon: const Icon(Icons.devices),
+          onPressed: () => _add(context, ref, 'excalidraw'),
+          child: const Text('畫布頁（所有裝置都能編輯）'),
+        ),
+      ],
+      builder: (context, menu, _) => FilledButton.icon(
+        onPressed: () => menu.isOpen ? menu.close() : menu.open(),
+        icon: const Icon(Icons.add),
+        label: const Text('新增頁'),
+      ),
+    );
+  }
+
+  Future<void> _add(BuildContext context, WidgetRef ref, String format) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final page = await ref.read(apiClientProvider).createWhiteboardPage(boardId, format: format);
+      if (!context.mounted) return;
+      ref.invalidate(whiteboardPagesProvider(boardId));
+      _openPage(context, boardId, page);
+    } catch (_) {
+      messenger.showSnackBar(const SnackBar(content: Text('沒有新增成功，請再試一次')));
+    }
   }
 }
 
+enum _PageAction { forward, back, delete }
+
 class _PageCard extends ConsumerWidget {
-  const _PageCard({required this.boardId, required this.page, required this.index});
+  const _PageCard({required this.boardId, required this.page, required this.index, required this.count});
 
   final String boardId;
   final Map<String, dynamic> page;
   final int index;
+  final int count;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final thumbnailUrl = page['thumbnailUrl'] as String?;
-    final isExcalidraw = (page['format'] as String? ?? 'pencilkit') == 'excalidraw';
-    return InkWell(
-      borderRadius: OideaRadius.lgAll,
-      onTap: () {
-        final route = isExcalidraw ? 'excalidraw' : 'pencil';
-        context.go('/whiteboard/$route/$boardId/${page['id']}');
-      },
-      onLongPress: () => _showActions(context, ref),
-      child: Ink(
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: OideaRadius.lgAll,
-          border: Border.all(color: Theme.of(context).dividerTheme.color ?? Colors.black12),
-        ),
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _openPage(context, boardId, page),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -144,32 +135,36 @@ class _PageCard extends ConsumerWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  ClipRRect(
-                    borderRadius: const BorderRadius.vertical(top: Radius.circular(OideaRadius.lg)),
-                    child: thumbnailUrl == null
-                        ? const Center(child: Icon(Icons.draw_outlined, size: OideaSpace.space8))
-                        : Image.network(thumbnailUrl, fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) =>
-                                const Center(child: Icon(Icons.broken_image_outlined))),
-                  ),
-                  if (isExcalidraw)
+                  BoardThumbnail(url: page['thumbnailUrl'] as String?),
+                  if (page['format'] == 'excalidraw')
                     Positioned(
                       top: OideaSpace.space1,
                       right: OideaSpace.space1,
                       child: Tooltip(
                         message: '所有裝置皆可編輯',
                         child: Icon(Icons.devices,
-                            size: OideaSize.iconSm,
-                            color: Theme.of(context).colorScheme.primary),
+                            size: OideaSize.iconSm, color: Theme.of(context).colorScheme.primary),
                       ),
                     ),
                 ],
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.all(OideaSpace.space2),
-              child: Text('第 ${index + 1} 頁',
-                  style: OideaType.caption, textAlign: TextAlign.center),
+            const Divider(height: 1),
+            Row(
+              children: [
+                const SizedBox(width: OideaSpace.space3),
+                Expanded(child: Text('第 ${index + 1} 頁', style: OideaType.caption)),
+                PopupMenuButton<_PageAction>(
+                  tooltip: '更多',
+                  itemBuilder: (_) => [
+                    PopupMenuItem(value: _PageAction.forward, enabled: index > 0, child: const Text('往前移')),
+                    PopupMenuItem(
+                        value: _PageAction.back, enabled: index < count - 1, child: const Text('往後移')),
+                    const PopupMenuItem(value: _PageAction.delete, child: Text('刪除此頁')),
+                  ],
+                  onSelected: (action) => _run(context, ref, action),
+                ),
+              ],
             ),
           ],
         ),
@@ -177,74 +172,41 @@ class _PageCard extends ConsumerWidget {
     );
   }
 
-  Future<void> _showActions(BuildContext context, WidgetRef ref) async {
+  Future<void> _run(BuildContext context, WidgetRef ref, _PageAction action) async {
     final api = ref.read(apiClientProvider);
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-                leading: const Icon(Icons.arrow_back),
-                title: const Text('往前移'),
-                onTap: () => Navigator.pop(context, 'left')),
-            ListTile(
-                leading: const Icon(Icons.arrow_forward),
-                title: const Text('往後移'),
-                onTap: () => Navigator.pop(context, 'right')),
-            ListTile(
-                leading: const Icon(Icons.delete_outline),
-                title: const Text('刪除此頁'),
-                onTap: () => Navigator.pop(context, 'delete')),
-          ],
-        ),
-      ),
-    );
-    if (action == null) return;
-
-    final pages = await api.getWhiteboardPages(boardId);
-    final ids = pages.map((p) => (p as Map<String, dynamic>)['id'] as String).toList();
-    final i = ids.indexOf(page['id'] as String);
-    if (action == 'delete') {
-      await api.deleteWhiteboardPage(boardId, page['id'] as String);
-    } else if (action == 'left' && i > 0) {
-      ids.removeAt(i);
-      ids.insert(i - 1, page['id'] as String);
-      await api.reorderWhiteboardPages(boardId, ids);
-    } else if (action == 'right' && i >= 0 && i < ids.length - 1) {
-      ids.removeAt(i);
-      ids.insert(i + 1, page['id'] as String);
-      await api.reorderWhiteboardPages(boardId, ids);
+    final messenger = ScaffoldMessenger.of(context);
+    final id = page['id'] as String;
+    if (action == _PageAction.delete) {
+      final confirmed = await confirmDelete(
+        context,
+        title: '刪除第 ${index + 1} 頁',
+        message: '確定要刪除這一頁嗎？\n白板是大家共用的，刪除後其他人也看不到這一頁。',
+      );
+      if (!confirmed) return;
     }
+    try {
+      if (action == _PageAction.delete) {
+        await api.deleteWhiteboardPage(boardId, id);
+      } else {
+        // 用最新的順序來排：別人可能剛加了頁或換過順序
+        final ids = [
+          for (final p in await api.getWhiteboardPages(boardId)) (p as Map<String, dynamic>)['id'] as String,
+        ];
+        final from = ids.indexOf(id);
+        final to = action == _PageAction.forward ? from - 1 : from + 1;
+        if (from >= 0 && to >= 0 && to < ids.length) {
+          ids
+            ..removeAt(from)
+            ..insert(to, id);
+          await api.reorderWhiteboardPages(boardId, ids);
+        }
+      }
+    } catch (_) {
+      messenger.showSnackBar(const SnackBar(content: Text('沒有成功，請再試一次')));
+    }
+    if (!context.mounted) return;
     ref.invalidate(whiteboardPagesProvider(boardId));
-  }
-}
-
-class _LegacyBoardNotice extends StatelessWidget {
-  const _LegacyBoardNotice({required this.boardId});
-
-  final String boardId;
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Text('這是舊版白板（單張畫布）'),
-          const SizedBox(height: OideaSpace.space3),
-          FilledButton.icon(
-            icon: const Icon(Icons.open_in_new),
-            label: const Text('開啟舊畫布'),
-            onPressed: () => context.go('/whiteboard/canvas/$boardId'),
-          ),
-          const SizedBox(height: OideaSpace.space2),
-          Text('或按右下角「新增頁」改用筆記本模式',
-              style: OideaType.bodySm.copyWith(
-                  color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6))),
-        ],
-      ),
-    );
+    // 白板列表的縮圖是第一頁
+    ref.invalidate(whiteboardsProvider);
   }
 }

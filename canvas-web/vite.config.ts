@@ -1,5 +1,6 @@
-import { cpSync, existsSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import react from '@vitejs/plugin-react';
 import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
@@ -51,8 +52,40 @@ function selfHostedFonts(): Plugin {
   };
 }
 
+type Texts = { [key: string]: string | Texts };
+
+const merge = (base: Texts, extra: Texts): Texts => {
+  const all = { ...base };
+  for (const [key, value] of Object.entries(extra)) {
+    const old = all[key];
+    all[key] = typeof value === 'object' && typeof old === 'object' ? merge(old, value) : value;
+  }
+  return all;
+};
+
+/**
+ * 補齊繁體中文：套件的 zh-TW 少了約 90 句（會變成中英夾雜），缺的寫在 src/zh-TW.json。
+ * 套件也把素材庫（library）譯成「資料庫」，一起改掉。
+ * 開發伺服器用的是預先打包好的套件，不會經過這裡，看到的仍是原本的翻譯。
+ */
+function completeChinese(): Plugin {
+  return {
+    name: 'complete-chinese',
+    async transform(_code, id) {
+      const file = id.split('?')[0];
+      if (!/@excalidraw\/excalidraw\/dist\/\w+\/locales\/zh-TW-\w+\.js$/.test(file)) return null;
+      const { default: original } = (await import(pathToFileURL(file).href)) as { default: Texts };
+      const extra = JSON.parse(readFileSync(resolve(__dirname, 'src/zh-TW.json'), 'utf8')) as Texts;
+      const texts = JSON.parse(JSON.stringify(merge(original, extra)).replaceAll('資料庫', '素材庫')) as Texts;
+      // Excalidraw 用具名匯出一段一段讀
+      const code = Object.entries(texts).map(([name, part]) => `export const ${name} = ${JSON.stringify(part)};`);
+      return { code: code.join('\n'), map: null };
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), selfHostedFonts()],
+  plugins: [react(), selfHostedFonts(), completeChinese()],
   base: BASE,
   test: {
     environment: 'jsdom',

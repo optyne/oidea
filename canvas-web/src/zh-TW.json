@@ -1,0 +1,139 @@
+{
+  "labels": {
+    "changeStroke": "變更筆畫顏色",
+    "changeBackground": "變更背景顏色",
+    "arrowhead_crowfoot_many": "鴉爪（多）",
+    "arrowhead_crowfoot_one": "鴉爪（一）",
+    "arrowhead_crowfoot_one_or_many": "鴉爪（一或多）",
+    "more_options": "更多選項",
+    "arrowtypes": "箭頭類型",
+    "arrowtype_sharp": "直線箭頭",
+    "arrowtype_round": "曲線箭頭",
+    "arrowtype_elbowed": "折線箭頭",
+    "clearCanvas": "清除畫布",
+    "toggleGrid": "切換格線",
+    "loadScene": "從檔案開啟",
+    "showFonts": "顯示字型選單",
+    "theme": "主題",
+    "link": {
+      "hint": "在這裡輸入或貼上連結",
+      "goToElement": "前往連結的物件"
+    },
+    "lineEditor": {
+      "editArrow": "編輯箭頭"
+    },
+    "followUs": "追蹤我們",
+    "discordChat": "Discord 聊天室",
+    "zoomToFitViewport": "縮放至符合視窗",
+    "zoomToFitSelection": "縮放至符合選取的物件",
+    "zoomToFit": "縮放至看得到全部物件",
+    "installPWA": "安裝到這台裝置",
+    "autoResize": "文字框自動調整大小",
+    "imageCropping": "裁切圖片",
+    "unCroppedDimension": "裁切前的尺寸",
+    "copyElementLink": "複製物件的連結",
+    "linkToElement": "連結到物件",
+    "wrapSelectionInFrame": "用框架包住選取的物件"
+  },
+  "elementLink": {
+    "title": "連結到物件",
+    "desc": "點選畫布上的物件，或貼上連結。",
+    "notFound": "畫布上找不到連結的物件。"
+  },
+  "library": {
+    "hint_emptyLibrary": "選取畫布上的物件加到這裡，之後可以重複使用。"
+  },
+  "search": {
+    "title": "在畫布上尋找",
+    "noMatch": "找不到符合的內容…",
+    "singleResult": "個結果",
+    "multipleResults": "個結果",
+    "placeholder": "尋找畫布上的文字…"
+  },
+  "buttons": {
+    "copyLink": "複製連結",
+    "systemMode": "跟隨系統"
+  },
+  "errors": {
+    "saveLibraryError": "素材庫沒有存成功。請先把素材庫另存成檔案，避免遺失。"
+  },
+  "element": {
+    "rectangle": "長方形",
+    "diamond": "菱形",
+    "ellipse": "橢圓",
+    "arrow": "箭頭",
+    "line": "線條",
+    "freedraw": "手繪",
+    "text": "文字",
+    "image": "圖片",
+    "group": "群組",
+    "frame": "框架",
+    "magicframe": "線框稿轉為程式碼",
+    "embeddable": "嵌入網站",
+    "selection": "選取範圍",
+    "iframe": "內嵌網頁"
+  },
+  "hints": {
+    "bindTextToElement": "按 Enter 加入文字",
+    "dismissSearch": "按 Escape 關閉搜尋",
+    "arrowTool": "點擊以繪製多個端點，或拖曳以繪製一段。再按一次 {{arrowShortcut}} 可切換箭頭類型。",
+    "createFlowchart": "按住 CtrlOrCmd 再按方向鍵，可以接著畫流程圖",
+    "enterCropEditor": "雙擊圖片或按 Enter 以裁切圖片",
+    "leaveCropEditor": "點擊圖片外面，或按 Enter、Escape 完成裁切"
+  },
+  "shareDialog": {
+    "or": "或"
+  },
+  "helpDialog": {
+    "createFlowchart": "從圖形接著畫流程圖",
+    "navigateFlowchart": "在流程圖裡移動",
+    "cropStart": "裁切圖片",
+    "cropFinish": "完成裁切"
+  },
+  "stats": {
+    "shapes": "圖形",
+    "fullTitle": "畫布與圖形屬性",
+    "generalStats": "一般",
+    "elementProperties": "圖形屬性"
+  },
+  "toast": {
+    "copyToClipboardAsSvg": "以 SVG 格式將 {{exportSelection}} 複製至剪貼簿\n({{exportColorScheme}})",
+    "elementLinkCopied": "已複製連結"
+  },
+  "quickSearch": {
+    "placeholder": "快速搜尋"
+  },
+  "fontList": {
+    "badge": {
+      "old": "舊版"
+    },
+    "sceneFonts": "這個畫布用到的字型",
+    "availableFonts": "其他字型",
+    "empty": "找不到字型"
+  },
+  "userList": {
+    "empty": "找不到使用者",
+    "hint": {
+      "text": "點一下可以跟著對方的畫面",
+      "followStatus": "正在跟著這位使用者的畫面",
+      "inCall": "正在語音通話",
+      "micMuted": "麥克風已靜音",
+      "isSpeaking": "正在說話"
+    }
+  },
+  "commandPalette": {
+    "title": "指令選單",
+    "shortcuts": {
+      "select": "選擇",
+      "confirm": "確認",
+      "close": "關閉"
+    },
+    "recents": "最近使用",
+    "search": {
+      "placeholder": "搜尋選單與指令…",
+      "noMatch": "沒有符合的指令…"
+    },
+    "itemNotAvailable": "現在不能使用這個指令…",
+    "shortcutHint": "要打開指令選單，請按 {{shortcut}}"
+  }
+}

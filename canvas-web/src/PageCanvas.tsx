@@ -1,4 +1,4 @@
-import { Excalidraw, MainMenu, useHandleLibrary } from '@excalidraw/excalidraw';
+import { Excalidraw, Footer, MainMenu, useHandleLibrary } from '@excalidraw/excalidraw';
 import '@excalidraw/excalidraw/index.css';
 import type { ExcalidrawImperativeAPI, ExcalidrawProps, LibraryItems } from '@excalidraw/excalidraw/types';
 import { type MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -110,6 +110,12 @@ export function PageCanvas({ init, bridge, board, theme, navigation, leave, prob
   const saved = !status.unsent;
   useEffect(() => bridge.send({ type: stuck ? 'error' : saved ? 'saved' : 'dirty' }), [bridge, stuck, saved]);
 
+  const bar = (
+    <>
+      <SaveStatus status={status} />
+      <PageMenu {...navigation} />
+    </>
+  );
   return (
     <div className="page-canvas">
       <Excalidraw
@@ -127,13 +133,12 @@ export function PageCanvas({ init, bridge, board, theme, navigation, leave, prob
         onUserFollow={({ userToFollow, action }) => {
           if (action === 'FOLLOW') session.current?.follow(userToFollow.socketId);
         }}
-        renderTopRightUI={(isMobile) => (
-          <div className={isMobile ? 'board-bar mobile' : 'board-bar'}>
-            <SaveStatus status={status} />
-            <PageMenu {...navigation} />
-          </div>
-        )}
+        renderTopRightUI={(isMobile) => (isMobile ? <div className="board-bar mobile">{bar}</div> : null)}
       >
+        {/* 寬版放左下角，右上角留給在線的人；窄版沒有這一列，放在工具列下面 */}
+        <Footer>
+          <div className="board-bar">{bar}</div>
+        </Footer>
         <MainMenu>
           {canDownload && <MainMenu.DefaultItems.SaveAsImage />}
           <MainMenu.DefaultItems.SearchMenu />

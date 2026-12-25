@@ -67,10 +67,10 @@
   font-size: 13px;
 }
 
-/* 手機版的工具列一整排都是工具，狀態與頁面放在它下面的左邊 */
+/* 手機版的工具列一整排都是工具，狀態與頁面放在它和一行提示文字下面的左邊（外層跟畫面一樣高，不能用 100%） */
 .board-bar.mobile {
   position: absolute;
-  top: calc(100% + 8px);
+  top: calc(6.5rem - var(--editor-container-padding));
   left: 0;
 }
 
@@ -142,6 +142,19 @@
 
 .board-bar.mobile .page-menu-list {
   right: auto;
+  left: 0;
+}
+
+/* 接在左下角的「復原、重做」後面 */
+footer .board-bar {
+  margin-left: 12px;
+}
+
+/* 在畫面最下面，往上打開 */
+footer .page-menu-list {
+  top: auto;
+  right: auto;
+  bottom: calc(100% + 4px);
   left: 0;
 }
 
