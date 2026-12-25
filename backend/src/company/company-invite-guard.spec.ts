@@ -1,7 +1,12 @@
 import { ForbiddenException } from '@nestjs/common';
+import { ChannelAccessService } from '../channels/channel-access.service';
 import { InvitesService } from '../invites/invites.service';
+import { fakePresence, fakeRealtime } from '../realtime/testing/realtime-stubs';
 import { WorkspacesService } from '../workspaces/workspaces.service';
 import { CompanyService } from './company.service';
+
+const workspacesService = (prisma: any, company: CompanyService) =>
+  new WorkspacesService(prisma, company, new ChannelAccessService(prisma), fakeRealtime(), fakePresence());
 
 /**
  * spec §4.3「邀請」：公司工作空間的成員只由員工生命週期決定。所有邀請／加人入口都回 403，
@@ -50,7 +55,7 @@ describe('公司工作空間不接受邀請', () => {
     };
     const company = new CompanyService(prisma);
     invites = new InvitesService(prisma, { record: jest.fn() } as any, company);
-    workspaces = new WorkspacesService(prisma, company);
+    workspaces = workspacesService(prisma, company);
   });
 
   const expectNoWrites = () => {
@@ -150,10 +155,11 @@ describe('公司工作空間的成員不能直接移除', () => {
         count: jest.fn(async () => 1),
       },
       user: { findUnique: jest.fn(async ({ where }: any) => ({ id: where.id, disabledAt: null, deletedAt: null })) },
+      channel: { findMany: jest.fn(async () => []) },
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
       $executeRaw: jest.fn(async () => 1),
     };
-    workspaces = new WorkspacesService(prisma, new CompanyService(prisma));
+    workspaces = workspacesService(prisma, new CompanyService(prisma));
   });
 
   it.each([
