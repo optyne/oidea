@@ -2,8 +2,8 @@ import {
   Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards, Req,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
-import { MessagesService } from './messages.service';
-import { CreateMessageDto } from './dto/create-message.dto';
+import { MessagesService, PageQuery } from './messages.service';
+import { AddReactionDto, CreateMessageDto, UpdateMessageDto } from './dto/create-message.dto';
 import { BroadcastMessageDto } from './dto/broadcast-message.dto';
 import { ConvertMessageToTaskDto } from './dto/convert-to-task.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -38,56 +38,57 @@ export class MessagesController {
   }
 
   @Get('channel/:channelId')
-  @ApiOperation({ summary: '取得頻道訊息列表' })
-  async findByChannel(
-    @Req() req: any,
-    @Param('channelId') channelId: string,
-    @Query('cursor') cursor?: string,
-    @Query('limit') limit?: string,
-  ) {
-    return this.messagesService.findByChannel(
-      req.user.userId, channelId, cursor, limit ? parseInt(limit) : undefined,
-    );
+  @ApiOperation({ summary: '頻道的主訊息，新到舊（before／around＝訊息 id，limit 1～100）' })
+  async findByChannel(@Req() req: any, @Param('channelId') channelId: string, @Query() page: PageQuery) {
+    return this.messagesService.findByChannel(req.user.userId, channelId, page);
   }
 
   @Get('thread/:parentId')
-  @ApiOperation({ summary: '取得討論串訊息' })
-  async findThread(
-    @Req() req: any,
-    @Param('parentId') parentId: string,
-    @Query('cursor') cursor?: string,
-  ) {
-    return this.messagesService.findThread(req.user.userId, parentId, cursor);
+  @ApiOperation({ summary: '討論串的回覆，舊到新（最近的 limit 則）' })
+  async findThread(@Req() req: any, @Param('parentId') parentId: string, @Query() page: PageQuery) {
+    return this.messagesService.findThread(req.user.userId, parentId, page);
+  }
+
+  @Get('search/:channelId')
+  @ApiOperation({ summary: '搜尋頻道裡的訊息，含討論串回覆' })
+  async search(@Req() req: any, @Param('channelId') channelId: string, @Query('q') query: unknown) {
+    return this.messagesService.search(req.user.userId, channelId, query);
+  }
+
+  @Get('channel/:channelId/pinned')
+  @ApiOperation({ summary: '取得頻道置頂訊息' })
+  async findPinned(@Req() req: any, @Param('channelId') channelId: string) {
+    return this.messagesService.findPinned(req.user.userId, channelId);
+  }
+
+  @Get(':id')
+  @ApiOperation({ summary: '取得一則訊息' })
+  async findOne(@Req() req: any, @Param('id') id: string) {
+    return this.messagesService.findOne(req.user.userId, id);
   }
 
   @Put(':id')
-  @ApiOperation({ summary: '編輯訊息' })
-  async update(@Req() req: any, @Param('id') id: string, @Body() body: { content: string }) {
-    return this.messagesService.update(req.user.userId, id, body.content);
+  @ApiOperation({ summary: '編輯自己的訊息' })
+  async update(@Req() req: any, @Param('id') id: string, @Body() dto: UpdateMessageDto) {
+    return this.messagesService.update(req.user.userId, id, dto.content);
   }
 
   @Delete(':id')
-  @ApiOperation({ summary: '刪除訊息' })
+  @ApiOperation({ summary: '刪除訊息（自己的，或能管理頻道的人）' })
   async delete(@Req() req: any, @Param('id') id: string) {
     return this.messagesService.delete(req.user.userId, id);
   }
 
   @Post(':id/reactions')
   @ApiOperation({ summary: '新增表情反應' })
-  async addReaction(@Req() req: any, @Param('id') id: string, @Body() body: { emoji: string }) {
-    return this.messagesService.addReaction(req.user.userId, id, body.emoji);
+  async addReaction(@Req() req: any, @Param('id') id: string, @Body() dto: AddReactionDto) {
+    return this.messagesService.addReaction(req.user.userId, id, dto.emoji);
   }
 
   @Delete(':id/reactions/:emoji')
   @ApiOperation({ summary: '移除表情反應' })
   async removeReaction(@Req() req: any, @Param('id') id: string, @Param('emoji') emoji: string) {
     return this.messagesService.removeReaction(req.user.userId, id, emoji);
-  }
-
-  @Get('search/:channelId')
-  @ApiOperation({ summary: '搜尋訊息' })
-  async search(@Req() req: any, @Param('channelId') channelId: string, @Query('q') query: string) {
-    return this.messagesService.search(req.user.userId, channelId, query);
   }
 
   @Put(':id/pin')
@@ -100,11 +101,5 @@ export class MessagesController {
   @ApiOperation({ summary: '取消置頂' })
   async unpin(@Req() req: any, @Param('id') id: string) {
     return this.messagesService.unpin(req.user.userId, id);
-  }
-
-  @Get('channel/:channelId/pinned')
-  @ApiOperation({ summary: '取得頻道置頂訊息' })
-  async findPinned(@Req() req: any, @Param('channelId') channelId: string) {
-    return this.messagesService.findPinned(req.user.userId, channelId);
   }
 }

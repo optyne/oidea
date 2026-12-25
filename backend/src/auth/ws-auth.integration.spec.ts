@@ -8,8 +8,11 @@ import { Clock, SystemClock } from '../common/clock';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
 import { FakePrisma, FakeRedis } from './testing/auth-fakes';
+import { ChannelAccessService } from '../channels/channel-access.service';
+import { DefaultChannelService } from '../channels/default-channel.service';
 import { MessagesGateway } from '../messages/messages.gateway';
 import { MessagesService } from '../messages/messages.service';
+import { realtimeStubs } from '../realtime/testing/realtime-stubs';
 import { WhiteboardGateway } from '../whiteboard/whiteboard.gateway';
 import { WhiteboardService } from '../whiteboard/whiteboard.service';
 import { WhiteboardPagesService } from '../whiteboard/whiteboard-pages.service';
@@ -44,6 +47,9 @@ describe('socket.io 握手（真的 server）', () => {
         { provide: PrismaService, useValue: prisma },
         { provide: RedisService, useValue: new FakeRedis() },
         { provide: MessagesService, useValue: {} },
+        { provide: ChannelAccessService, useValue: {} },
+        { provide: DefaultChannelService, useValue: { ensureForUser: async () => undefined } },
+        ...realtimeStubs(),
         { provide: WhiteboardService, useValue: {} },
         { provide: WhiteboardPagesService, useValue: {} },
       ],

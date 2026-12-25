@@ -4,7 +4,9 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
+import { toDraft } from '../messages/message-draft';
 import { CreateScheduledMessageDto } from './dto/create-scheduled-message.dto';
 
 @Injectable()
@@ -46,18 +48,22 @@ export class ScheduledMessagesService {
       throw new ForbiddenException(`非頻道成員：${nonMember.id}`);
     }
 
+    // 跟現在就送出同一套規則；等到時間到了才發現送不出去就太晚了
+    const { content, type, metadata } = toDraft(dto);
     return this.prisma.scheduledMessage.create({
       data: {
         workspaceId: dto.workspaceId,
         createdBy: userId,
         channelIds,
-        content: dto.content,
-        type: dto.type ?? 'text',
-        metadata: dto.metadata,
+        content,
+        type,
+        metadata: (metadata as Prisma.InputJsonObject | null) ?? undefined,
         sendAt,
       },
     });
   }
+
+  // 內容可能是要發到私人頻道或私訊的，所以列表與單筆都只給建立者本人
 
   async findByWorkspace(
     userId: string,
@@ -68,6 +74,7 @@ export class ScheduledMessagesService {
     return this.prisma.scheduledMessage.findMany({
       where: {
         workspaceId,
+        createdBy: userId,
         deletedAt: null,
         ...(opts.includeHistory ? {} : { status: 'pending' }),
       },
@@ -78,6 +85,9 @@ export class ScheduledMessagesService {
   async findById(userId: string, id: string) {
     const record = await this.loadOrThrow(id);
     await this.assertWorkspaceMember(userId, record.workspaceId);
+    if (record.createdBy !== userId) {
+      throw new ForbiddenException('僅建立者可查看');
+    }
     return record;
   }
 

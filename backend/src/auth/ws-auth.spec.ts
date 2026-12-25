@@ -5,6 +5,7 @@ import { UserStatusService } from './user-status.service';
 import { FakeClock } from '../common/clock';
 import { FakePrisma, FakeRedis } from './testing/auth-fakes';
 import { MessagesGateway } from '../messages/messages.gateway';
+import { fakeRealtime } from '../realtime/testing/realtime-stubs';
 import { WhiteboardGateway } from '../whiteboard/whiteboard.gateway';
 
 const NOW = Date.parse('2026-10-26T00:00:00Z');
@@ -50,7 +51,11 @@ const gateways: Array<{
   name: string;
   build: (ws: WsAuthService) => { afterInit(server: any): void; handleConnection(c: any): Promise<void> };
 }> = [
-  { name: 'messages', build: (ws) => new MessagesGateway({} as any, ws) },
+  {
+    name: 'messages',
+    build: (ws) =>
+      new MessagesGateway({} as any, ws, {} as any, { ensureForUser: async () => undefined } as any, fakeRealtime()),
+  },
   { name: 'whiteboard', build: (ws) => new WhiteboardGateway({} as any, ws, {} as any) },
 ];
 

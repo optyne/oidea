@@ -1,8 +1,10 @@
 import { Test } from '@nestjs/testing';
+import { AiService } from '../ai/ai.service';
 import { AppModule } from '../app.module';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
 import { MessagesGateway } from '../messages/messages.gateway';
+import { MessagesService } from '../messages/messages.service';
 import { WhiteboardGateway } from '../whiteboard/whiteboard.gateway';
 import { UserStatusService } from './user-status.service';
 import { SocketRegistry } from './socket-registry';
@@ -48,6 +50,8 @@ describe('AppModule wiring（H0 auth providers）', () => {
       for (const token of [UserStatusService, SocketRegistry, RefreshTokenService, Clock]) {
         expect(moduleRef.get(token as any, { strict: false })).toBeDefined();
       }
+      // @ai 的入口是選配注入：接不上不會報錯，只會安靜地失效
+      expect((moduleRef.get(MessagesService, { strict: false }) as any).ai).toBeInstanceOf(AiService);
     } finally {
       await app.close();
     }

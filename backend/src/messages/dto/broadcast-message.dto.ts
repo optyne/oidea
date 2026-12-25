@@ -8,6 +8,7 @@ import {
   MaxLength,
 } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
+import { SENDABLE_TYPES } from '../message-draft';
 
 /**
  * C-16 跨頻道廣播：一次把同樣內容發到多個頻道。
@@ -27,9 +28,9 @@ export class BroadcastMessageDto {
   @IsString({ each: true })
   channelIds: string[];
 
-  @ApiProperty({ required: false, enum: ['text', 'image', 'file', 'system'] })
+  @ApiProperty({ required: false, enum: SENDABLE_TYPES })
   @IsOptional()
-  @IsIn(['text', 'image', 'file', 'system'])
+  @IsIn(SENDABLE_TYPES)
   type?: string;
 
   @ApiProperty({ required: false })
