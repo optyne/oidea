@@ -83,6 +83,7 @@ MINIO_PORT=9000
 MINIO_ACCESS_KEY=oidea_minio
 MINIO_SECRET_KEY=<對應密碼>
 MINIO_BUCKET=oidea-uploads
+FILE_MAX_SIZE_MB=50
 JWT_SECRET=<必換！openssl rand -hex 32>
 JWT_EXPIRATION=15m
 JWT_REFRESH_EXPIRATION=7d
@@ -112,6 +113,12 @@ APP_MOBILE_CALLBACK_URL=oidea://auth
   - **先停掉舊的 backend container，再讓新的跑 migration**（Dokploy 預設是先起新的再停舊的）。否則還在服務的 H0 container 可能在 migration 之後又換發 refresh token 或建 bot。做不到的話，切換完成、舊 container 停掉之後，用 `psql` 手動再跑一次 migration 最後那兩個 `UPDATE`（只動 `revokedAt` 還是 null 的列；代價是切換後已經 SSO 登入的人要再登入一次，所以要在重建 bot 之前、越早越好）。
   - 這些要寫進 H1 的 PR 描述與上線公告。
 - **H0 上線注意**：H0 改了 token 格式（access token 要有 `typ: "access"`，refresh token 改成不透明字串），上線後舊的 access／refresh token 全部失效，**所有人都要重新登入一次**。WebSocket 也改成要在握手帶 access token（`auth.token`），舊版 App 連不上即時訊息與白板，前後端要一起上線。
+- **內部聊天＋白板上線注意**（spec `docs/superpowers/specs/2026-12-25-internal-chat-design.md`）：
+  - **前後端要一起上線**：即時事件與檔案網址的格式都換了，舊的網頁配新的後端會收不到訊息、開不了圖。
+  - **後端只能跑一個**（replicas 維持 1）：誰在線上、編輯中的白板都放在這個程序的記憶體裡，開兩個會各看各的。
+  - `FILE_MAX_SIZE_MB`：單一檔案上限，不設是 50。前面有 Cloudflare 時，免費方案單次上傳最多 100 MB。
+  - 檔案下載網址用 `JWT_SECRET` 簽章，6～12 小時後過期；畫面重新整理就會拿到新的。換掉 `JWT_SECRET` 時舊網址立刻失效。
+  - 「全公司」頻道不用手動建，第一個人打開聊天時自動出現，每個人自動加入。
 - `CORS_ORIGIN` 是逗號分隔的白名單，讓你的 Flutter Web / 其他前端可以打 API（SSO 的 `POST /api/auth/oidc/exchange` 也需要；Authentik 網域不用加）
 
 ### 登入方式、公司工作空間與緊急登入（H1）
@@ -277,7 +284,7 @@ Dokploy Application → **Webhooks** 建一個 → 把 URL 加到 GitHub repo Se
 
 ## 5. 部署 Flutter Web（瀏覽器版）
 
-同一個 repo 的 `app/Dockerfile` 會把 Flutter Web 編出來用 nginx serve，可以在 Dokploy 再開一個 Application：
+同一個 repo 的 `app/Dockerfile` 會把 Flutter Web 和白板畫布（`canvas-web/`，放在 `/canvas/`）一起編出來用 nginx serve，可以在 Dokploy 再開一個 Application：
 
 ### 建立
 **+ Create Service** → **Application**：
@@ -290,7 +297,9 @@ Dokploy Application → **Webhooks** 建一個 → 把 URL 加到 GitHub repo Se
 | Branch | `main` |
 | Build Type | **Dockerfile** |
 | Dockerfile | `app/Dockerfile` |
-| Build Context | `app` |
+| Build Context | `.`（repo 根目錄） |
+
+⚠️ 以前這裡填 `app`。加入白板畫布之後要改成 `.`，不然 build 會在 `COPY canvas-web/…` 失敗。
 
 ### Build Arguments（不是 Environment！）
 Application → **Advanced** → **Build Arguments**：
@@ -299,6 +308,8 @@ Application → **Advanced** → **Build Arguments**：
 API_URL=https://api.oidea.example.com
 WS_URL=https://api.oidea.example.com
 ```
+
+開會功能預設藏起來；要打開時再加一行 `FEATURE_MEETINGS=true`。
 
 ⚠️ **build-time 決定，之後不能在 runtime 改**。換 API 網域 → 得重 build。
 
@@ -328,7 +339,8 @@ CORS_ORIGIN=https://app.oidea.example.com
 cd app
 flutter build apk --release \
   --dart-define=API_URL=https://api.oidea.example.com/api \
-  --dart-define=WS_URL=https://api.oidea.example.com
+  --dart-define=WS_URL=https://api.oidea.example.com \
+  --dart-define=CANVAS_URL=https://app.oidea.example.com/canvas/
 ```
 
 ## 常見問題

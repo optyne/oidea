@@ -24,10 +24,13 @@ COPY app/ .
 # 透過 build arg 傳 API_URL；Dokploy UI 的 "Build Args" 填入
 ARG API_URL=""
 ARG WS_URL=""
+# 開會功能目前不用，預設藏起來；要打開就填 true
+ARG FEATURE_MEETINGS="false"
 
 RUN flutter build web --release \
     --dart-define=API_URL=${API_URL} \
-    --dart-define=WS_URL=${WS_URL}
+    --dart-define=WS_URL=${WS_URL} \
+    --dart-define=FEATURE_MEETINGS=${FEATURE_MEETINGS}
 
 # ───────────────── Runtime：nginx alpine ─────────────────
 FROM nginx:1.27-alpine AS production
