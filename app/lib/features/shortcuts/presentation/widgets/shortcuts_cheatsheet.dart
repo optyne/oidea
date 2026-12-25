@@ -33,6 +33,12 @@ const _sections = <_Section>[
     _ShortcutEntry('開啟命令面板 (macOS)', ['⌘', 'K']),
     _ShortcutEntry('顯示快捷鍵清單（本視窗）', ['Ctrl', '/']),
   ]),
+  _Section('聊天', [
+    _ShortcutEntry('送出訊息', ['Enter']),
+    _ShortcutEntry('換行', ['Shift', 'Enter']),
+    _ShortcutEntry('提及同事或所有人', ['@']),
+    _ShortcutEntry('貼上圖片或檔案', ['Ctrl', 'V']),
+  ]),
   _Section('筆記 · Notes', [
     _ShortcutEntry('叫出 slash 指令選單', ['/']),
     _ShortcutEntry('slash 選單：上下移動', ['↑', '↓']),
@@ -103,6 +109,7 @@ class _CheatsheetBody extends StatelessWidget {
             ),
             const Spacer(),
             IconButton(
+              tooltip: '關閉',
               icon: const Icon(Icons.close),
               onPressed: () => Navigator.of(context).pop(),
             ),
