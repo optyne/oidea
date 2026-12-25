@@ -1,5 +1,8 @@
 import { describePg, seedUser, seedWorkspace } from '../common/testing/pg';
 import { ChatHarness } from '../realtime/testing/chat-harness';
+import { lockChannels } from './channel-tx';
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** 頻道、私訊與成員（規格 §5.1），從 HTTP 接口測。已讀見 read-state.pg.spec.ts。 */
 describePg('頻道與私訊（真的 HTTP 與 Postgres）', (prisma) => {
@@ -211,6 +214,22 @@ describePg('頻道與私訊（真的 HTTP 與 Postgres）', (prisma) => {
       }
     });
 
+    it('八個人的私訊，選人的順序相反、同時按：全部成功', async () => {
+      const { workspaceId, users } = await seedWorkspace(prisma, ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
+      const everyone = Object.values(users).sort();
+      const open = ([from, ...userIds]: string[]) => chat.call(from, 'POST /channels/dm', { workspaceId, userIds });
+      const { id } = (await open(everyone)).body;
+      for (let round = 0; round < 5; round++) {
+        // 成員列清空，每個請求都要重新寫入
+        await prisma.channelMember.deleteMany({ where: { channelId: id } });
+        const results = await Promise.all(
+          Array.from({ length: 10 }, (_, i) => open(i % 2 ? everyone : [...everyone].reverse())),
+        );
+        expect(results.filter((r) => r.status !== 201)).toEqual([]);
+        expect(await memberIdsOf(id)).toEqual(everyone);
+      }
+    });
+
     it('名稱是對方的名字；多人私訊跟選人的順序無關', async () => {
       const { workspaceId, users } = await seedWorkspace(prisma, ['ann', 'bob', 'cat']);
       const dm = await chat.ok(users.ann, 'POST /channels/dm', { workspaceId, userIds: [users.bob] });
@@ -399,6 +418,20 @@ describePg('頻道與私訊（真的 HTTP 與 Postgres）', (prisma) => {
       expect(await chat.ok(u.bob, `DELETE /channels/${id}/members/${u.bob}`)).toEqual({ ok: true });
       expect(await memberIdsOf(id)).toEqual([u.ann]);
       expect((await chat.call(u.bob, `GET /channels/${id}`)).status).toBe(403);
+    });
+
+    it('正被移出私人頻道的人同時按「加入」：加不回去', async () => {
+      const id = await make(u.ann, [u.bob]);
+      let joining!: Promise<{ status: number }>;
+      // 跟移除成員一樣先鎖住頻道，停在 commit 之前，讓「加入」撞進來
+      await prisma.$transaction(async (tx) => {
+        await lockChannels(tx, [id]);
+        await tx.channelMember.deleteMany({ where: { channelId: id, userId: u.bob } });
+        joining = chat.call(u.bob, `POST /channels/${id}/join`);
+        await sleep(200);
+      });
+      expect((await joining).status).toBe(403);
+      expect(await memberIdsOf(id)).toEqual([u.ann]);
     });
 
     it('最後一個管理員離開：最早加入的人接手（停用的帳號跳過）', async () => {

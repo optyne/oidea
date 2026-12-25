@@ -132,9 +132,14 @@ export class ChannelsService {
   }
 
   async join(userId: string, channelId: string): Promise<ChannelSummary> {
-    // 看得到就能加入：私人頻道與私訊，不在裡面的人連看都看不到
-    await this.access.assertCanRead(userId, channelId);
-    await this.summaries.announceJoined(channelId, await insertMembers(this.prisma, channelId, [userId]));
+    const added = await this.prisma.$transaction(async (tx) => {
+      // 先鎖再檢查：正被移出私人頻道的人，不能靠同時按「加入」又把自己加回去
+      await lockChannels(tx, [channelId]);
+      // 看得到就能加入：私人頻道與私訊，不在裡面的人連看都看不到
+      await accessIn(tx).assertCanRead(userId, channelId);
+      return insertMembers(tx, channelId, [userId]);
+    }, LOCKED_TX_OPTIONS);
+    await this.summaries.announceJoined(channelId, added);
     return this.summaries.summary(userId, channelId);
   }
 
