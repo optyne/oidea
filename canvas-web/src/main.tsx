@@ -1,4 +1,4 @@
-import React from 'react';
+import './asset_path';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 
