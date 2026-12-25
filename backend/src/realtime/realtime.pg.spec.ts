@@ -136,18 +136,20 @@ describePg('即時事件與房間（真的 socket 與 Postgres）', (prisma) => 
       await chat.send(u.ann, channelId, '在 bob 進來之前');
       const [ann, bob, bobTab] = [await chat.connect(u.ann), await chat.connect(u.bob), await chat.connect(u.bob)];
       await chat.ok(u.ann, `POST /channels/${channelId}/members`, { userIds: [u.bob] });
+      const message = await chat.send(u.ann, channelId, '歡迎');
 
+      const added = await bob.waitFor('channelAdded');
+      expect(added).toMatchObject({ isMember: true, myRole: 'member', canManage: false, unreadCount: 0 });
+      expect(await bobTab.waitFor('channelAdded')).toEqual(added);
+      expect(await bob.waitFor('newMessage')).toEqual(message);
+      expect(await bobTab.waitFor('newMessage')).toEqual(message);
+      expect(await ann.waitFor('channelUpdated', (c) => c.id === channelId)).toMatchObject({ memberCount: 2 });
+
+      // 最後才列頻道：列頻道本身也會調整房間，先呼叫的話上面就測不出來了
       const listed = (await chat.ok(u.bob, `GET /channels?workspaceId=${workspaceId}`)).find(
         (c: any) => c.id === channelId,
       );
-      expect(listed).toMatchObject({ isMember: true, myRole: 'member', canManage: false, unreadCount: 0 });
-      expect(await bob.waitFor('channelAdded')).toEqual(listed);
-      expect(await bobTab.waitFor('channelAdded')).toEqual(listed);
-      expect(await ann.waitFor('channelUpdated', (c) => c.id === channelId)).toMatchObject({ memberCount: 2 });
-
-      const message = await chat.send(u.ann, channelId, '歡迎');
-      expect(await bob.waitFor('newMessage')).toEqual(message);
-      expect(await bobTab.waitFor('newMessage')).toEqual(message);
+      expect(listed).toEqual({ ...added, unreadCount: 1, lastMessageAt: message.createdAt });
     });
 
     it('連線與被加入同時發生：一定收得到之後的訊息', async () => {
