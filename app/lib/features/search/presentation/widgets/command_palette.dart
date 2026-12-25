@@ -1,354 +1,342 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../../core/network/api_client.dart';
-import '../../../workspace/providers/workspace_provider.dart';
+import '../../../../core/network/api_error.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/theme/context_colors.dart';
+import '../../../../shared/feedback.dart';
+import '../../../../shared/ime_guard.dart';
+import '../../../../shared/search_text_controller.dart';
+import '../../../../shared/time_format.dart';
+import '../../../../shared/widgets/highlight_text.dart';
+import '../../../chat/models/chat_link.dart';
+import '../../../chat/models/chat_models.dart';
+import '../../../files/file_links.dart';
+import '../../../files/open_file.dart';
+import '../../../mentions/mention_markup.dart';
+import '../../../notes/providers/notes_providers.dart';
+import '../../../workspace/providers/workspace_provider.dart';
 
-/// Notion / Linear 風格的命令面板：
-/// - Ctrl / ⌘ + K 叫出
-/// - 邊打邊搜（350ms debounce）
-/// - 支援跨 messages / tasks / pages / files
-/// - ↑↓ 導覽、Enter 打開、Esc 關閉
-Future<void> showCommandPalette(BuildContext context) {
-  return showDialog<void>(
-    context: context,
-    barrierColor: Colors.black.withOpacity(0.5),
-    builder: (_) => const Dialog(
-      backgroundColor: Colors.transparent,
-      insetPadding: EdgeInsets.symmetric(horizontal: OideaSpace.space6, vertical: 80),
-      elevation: 0,
-      child: _CommandPaletteBody(),
-    ),
-  );
+/// 全站搜尋：訊息、任務、筆記、檔案。
+///
+/// Ctrl／⌘＋K 叫出，上下鍵選、Enter 打開、Esc 關閉。
+Future<void> showCommandPalette(BuildContext context) async {
+  // 從手機的選單打開時，那裡的 context 會跟著選單一起消失，所以用最外層的。
+  final root = Navigator.of(context, rootNavigator: true).context;
+  final hit = await showDialog<_Hit>(context: root, builder: (_) => const _Palette());
+  if (hit != null && root.mounted) hit.open(root);
 }
 
-class _CommandPaletteBody extends ConsumerStatefulWidget {
-  const _CommandPaletteBody();
-
-  @override
-  ConsumerState<_CommandPaletteBody> createState() => _CommandPaletteBodyState();
-}
-
+/// 一筆結果。
 class _Hit {
-  final String label;
-  final String? subtitle;
-  final IconData icon;
-  final Color iconColor;
-  final VoidCallback onSelect;
-
   _Hit({
-    required this.label,
-    this.subtitle,
     required this.icon,
-    required this.iconColor,
-    required this.onSelect,
+    required this.color,
+    required this.title,
+    required this.source,
+    this.snippet,
+    required this.open,
   });
+
+  final IconData icon;
+  final Color color;
+  final String title;
+
+  /// 在哪裡找到的，例如「#一般 · 今天 15:20」。
+  final String source;
+  final String? snippet;
+  final void Function(BuildContext root) open;
+
+  /// 用鍵盤選到畫面外的結果時，捲過去用的。
+  final rowKey = GlobalKey();
 }
 
-class _CommandPaletteBodyState extends ConsumerState<_CommandPaletteBody> {
-  final TextEditingController _ctrl = TextEditingController();
-  final FocusNode _inputFocus = FocusNode();
-  Timer? _debounce;
-  String _query = '';
-  bool _loading = false;
-  String? _error;
-  List<_Hit> _hits = [];
-  int _highlight = 0;
+List<_Hit> _readHits(Map<String, dynamic> response) {
+  Iterable<Map<String, dynamic>> rows(String key) =>
+      (response[key] is List ? response[key] as List : const []).whereType<Map<String, dynamic>>();
+  String? text(Object? v) => v is String && v.isNotEmpty ? v : null;
+
+  _Hit message(Map<String, dynamic> m) {
+    final channel = text(m['channelName']) ?? '';
+    final time = DateTime.tryParse(text(m['createdAt']) ?? '');
+    return _Hit(
+      icon: Icons.chat_bubble_outline,
+      color: const Color(0xFF2563EB),
+      title: text(m['senderName']) ?? '訊息',
+      source: [
+        m['channelType'] == 'dm' ? '私訊' : '#$channel',
+        if (time != null) formatDayAndTime(time),
+      ].join(' · '),
+      snippet: plainMentions(text(m['snippet']) ?? ''),
+      open: (root) => root.go(chatLink('${m['channelId']}', messageId: text(m['id']), threadId: text(m['parentId']))),
+    );
+  }
+
+  _Hit task(Map<String, dynamic> t) => _Hit(
+        icon: Icons.check_circle_outline,
+        color: const Color(0xFF059669),
+        title: text(t['title']) ?? '未命名的任務',
+        source: ['任務', if (text(t['projectName']) != null) t['projectName']].join(' · '),
+        snippet: text(t['snippet']),
+        open: (root) => root.go('/projects/board/${t['projectId']}/task/${t['id']}'),
+      );
+
+  _Hit page(Map<String, dynamic> p) {
+    final isDatabase = p['kind'] == 'database';
+    return _Hit(
+      icon: isDatabase ? Icons.table_chart_outlined : Icons.article_outlined,
+      color: const Color(0xFF7C3AED),
+      title: [if (text(p['icon']) != null) p['icon'], text(p['title']) ?? '未命名的筆記'].join(' '),
+      source: isDatabase ? '資料庫' : '筆記',
+      open: (root) {
+        ProviderScope.containerOf(root, listen: false).read(selectedPageIdProvider.notifier).state = text(p['id']);
+        root.go('/notes');
+      },
+    );
+  }
+
+  _Hit file(Map<String, dynamic> json) {
+    final f = ChatFile.fromJson(json);
+    return _Hit(
+      icon: fileIcon(f.fileType),
+      color: fileColor(f.fileType),
+      title: f.fileName,
+      source: '檔案 · ${formatFileSize(f.fileSize)}',
+      open: (root) => tryAction(root, () => openFile(root, f), fallback: '檔案打不開，請稍後再試'),
+    );
+  }
+
+  return [
+    ...rows('messages').map(message),
+    ...rows('tasks').map(task),
+    ...rows('pages').map(page),
+    ...rows('files').map(file),
+  ];
+}
+
+class _Palette extends ConsumerStatefulWidget {
+  const _Palette();
 
   @override
-  void initState() {
-    super.initState();
-    _inputFocus.requestFocus();
-  }
+  ConsumerState<_Palette> createState() => _PaletteState();
+}
+
+class _PaletteState extends ConsumerState<_Palette> {
+  late final _text = SearchTextController(_search);
+
+  /// 正在找的字；慢回來的舊結果不會蓋掉新的。
+  String _query = '';
+  ({String query, List<_Hit> hits})? _found;
+  String? _error;
+  int _selected = 0;
+
+  bool get _searching => _query.isNotEmpty && _error == null && _found?.query != _query;
 
   @override
   void dispose() {
-    _debounce?.cancel();
-    _ctrl.dispose();
-    _inputFocus.dispose();
+    _text.dispose();
     super.dispose();
   }
 
-  void _onChanged(String v) {
-    setState(() => _query = v);
-    _debounce?.cancel();
-    if (v.trim().isEmpty) {
-      setState(() {
-        _hits = [];
-        _loading = false;
-        _error = null;
-      });
-      return;
-    }
-    _debounce = Timer(const Duration(milliseconds: 350), _search);
-  }
-
-  Future<void> _search() async {
-    final wsId = ref.read(currentWorkspaceIdProvider);
-    if (wsId == null) {
-      setState(() => _error = '請先選擇工作空間');
-      return;
-    }
+  Future<void> _search(String query) async {
     setState(() {
-      _loading = true;
+      _query = query;
       _error = null;
+      if (query.isEmpty) _found = null;
     });
+    if (query.isEmpty) return;
+    final workspaceId = ref.read(currentWorkspaceIdProvider);
+    if (workspaceId == null) return setState(() => _error = '還沒有加入工作空間，沒有東西可以找');
     try {
-      final res = await ref
-          .read(apiClientProvider)
-          .search(workspaceId: wsId, query: _query, limit: 5);
-      final hits = <_Hit>[];
-
-      final messages = (res['messages'] as List? ?? []).whereType<Map>();
-      for (final m in messages) {
-        hits.add(_Hit(
-          label: '#${m['channelName'] ?? ''}',
-          subtitle: m['snippet'] as String?,
-          icon: Icons.chat_bubble_outline,
-          iconColor: const Color(0xFF2563EB),
-          onSelect: () {
-            Navigator.of(context).pop();
-            context.push('/chat/channel/${m['channelId']}');
-          },
-        ));
-      }
-
-      final tasks = (res['tasks'] as List? ?? []).whereType<Map>();
-      for (final t in tasks) {
-        hits.add(_Hit(
-          label: (t['title'] as String?) ?? '(無標題任務)',
-          subtitle: '專案：${t['projectName'] ?? ''}'
-              '${t['snippet'] != null ? ' · ${t['snippet']}' : ''}',
-          icon: Icons.check_circle_outline,
-          iconColor: const Color(0xFF059669),
-          onSelect: () {
-            Navigator.of(context).pop();
-            context.push('/projects/board/${t['projectId']}/task/${t['id']}');
-          },
-        ));
-      }
-
-      final pages = (res['pages'] as List? ?? []).whereType<Map>();
-      for (final p in pages) {
-        final icon = p['icon'] as String? ?? '';
-        final kind = p['kind'] as String? ?? 'page';
-        hits.add(_Hit(
-          label: '${icon.isNotEmpty ? '$icon ' : ''}${p['title'] ?? 'Untitled'}',
-          subtitle: kind == 'database' ? '資料庫頁' : '筆記頁',
-          icon: kind == 'database' ? Icons.table_chart_outlined : Icons.article_outlined,
-          iconColor: const Color(0xFF7C3AED),
-          onSelect: () {
-            Navigator.of(context).pop();
-            // NotesHomePage 會接 pageId query param；沒接就導去 /notes
-            context.push('/notes?pageId=${p['id']}');
-          },
-        ));
-      }
-
-      final files = (res['files'] as List? ?? []).whereType<Map>();
-      for (final f in files) {
-        hits.add(_Hit(
-          label: (f['fileName'] as String?) ?? '',
-          subtitle: '${f['fileType'] ?? 'file'} · ${_formatSize((f['fileSize'] as int?) ?? 0)}',
-          icon: Icons.insert_drive_file_outlined,
-          iconColor: const Color(0xFF6B7280),
-          onSelect: () {
-            Navigator.of(context).pop();
-            // 簡易處理：目前沒有 /files/:id 頁；開啟 URL
-            // 這一代先回報 SnackBar 讓使用者知道
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('檔案：${f['fileName']}')),
-            );
-          },
-        ));
-      }
-
+      final response = await ref.read(apiClientProvider).search(workspaceId: workspaceId, query: query);
+      if (!mounted || query != _query) return;
       setState(() {
-        _hits = hits;
-        _loading = false;
-        _highlight = 0;
+        _found = (query: query, hits: _readHits(response));
+        _selected = 0;
       });
     } catch (e) {
-      setState(() {
-        _error = '搜尋失敗：$e';
-        _loading = false;
-      });
+      if (mounted && query == _query) setState(() => _error = apiErrorMessage(e, fallback: '搜尋失敗，請再試一次'));
     }
   }
 
-  String _formatSize(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
-  }
+  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    if (_text.ime.owns(event)) return KeyEventResult.skipRemainingHandlers;
+    final hits = _found?.hits ?? const <_Hit>[];
+    final key = event.logicalKey;
 
-  KeyEventResult _handleKey(FocusNode _, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-      setState(() {
-        _highlight = _hits.isEmpty ? 0 : (_highlight + 1) % _hits.length;
-      });
-      return KeyEventResult.handled;
-    }
-    if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-      setState(() {
-        _highlight = _hits.isEmpty ? 0 : (_highlight - 1 + _hits.length) % _hits.length;
-      });
-      return KeyEventResult.handled;
-    }
-    if (event.logicalKey == LogicalKeyboardKey.enter) {
-      if (_hits.isNotEmpty) {
-        _hits[_highlight.clamp(0, _hits.length - 1)].onSelect();
+    final step = key == LogicalKeyboardKey.arrowDown ? 1 : (key == LogicalKeyboardKey.arrowUp ? -1 : 0);
+    if (step != 0) {
+      if (hits.isEmpty) return KeyEventResult.handled;
+      setState(() => _selected = (_selected + step) % hits.length);
+      final row = hits[_selected].rowKey.currentContext;
+      if (row != null) {
+        Scrollable.ensureVisible(
+          row,
+          alignmentPolicy:
+              step > 0 ? ScrollPositionAlignmentPolicy.keepVisibleAtEnd : ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+        );
       }
       return KeyEventResult.handled;
     }
-    if (event.logicalKey == LogicalKeyboardKey.escape) {
-      Navigator.of(context).pop();
+
+    if (ImeGuard.isEnter(key)) {
+      if (event is! KeyDownEvent) return KeyEventResult.handled;
+      // 畫面上還是上一次的結果時，先找新的，不要開錯。
+      if (_found?.query == _text.query && hits.isNotEmpty) {
+        Navigator.pop(context, hits[_selected]);
+      } else {
+        _text.searchNow();
+      }
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Focus(
-      onKeyEvent: _handleKey,
-      child: Material(
-        borderRadius: BorderRadius.circular(OideaRadius.lg),
-        elevation: 8,
+  Widget build(BuildContext context) => Dialog(
+        alignment: Alignment.topCenter,
+        insetPadding: const EdgeInsets.symmetric(horizontal: OideaSpace.space6, vertical: 80),
+        clipBehavior: Clip.antiAlias,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 640, maxHeight: 500),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                child: Row(
-                  children: [
-                    const Icon(Icons.search, size: 20, color: Colors.grey),
-                    const SizedBox(width: OideaSpace.space25),
-                    Expanded(
-                      child: TextField(
-                        controller: _ctrl,
-                        focusNode: _inputFocus,
-                        decoration: const InputDecoration(
-                          border: InputBorder.none,
-                          hintText: '搜尋訊息、任務、筆記、檔案…',
-                          isDense: true,
-                        ),
-                        onChanged: _onChanged,
-                      ),
-                    ),
-                    if (_loading)
-                      const SizedBox(
-                        width: OideaSpace.space35, height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                    const SizedBox(width: OideaSpace.space1),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: OideaSpace.space15, vertical: OideaSpace.space05),
-                      decoration: BoxDecoration(
-                        color: Colors.grey.shade200,
-                        borderRadius: BorderRadius.circular(OideaRadius.sm),
-                      ),
-                      child: const Text('Esc', style: TextStyle(fontSize: OideaFontSize.size10, color: Colors.grey)),
-                    ),
-                  ],
+          child: Focus(
+            onKeyEvent: _onKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: _text,
+                  autofocus: true,
+                  decoration: InputDecoration(
+                    filled: false,
+                    hintText: '搜尋訊息、任務、筆記、檔案',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: _searching
+                        ? const Padding(
+                            padding: EdgeInsets.all(OideaSpace.space35),
+                            child: SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                          )
+                        : IconButton(
+                            icon: const Icon(Icons.close),
+                            tooltip: '關閉搜尋',
+                            onPressed: () => Navigator.pop(context),
+                          ),
+                  ),
                 ),
-              ),
-              const Divider(height: 16),
-              Flexible(child: _results()),
-            ],
+                const Divider(height: 1),
+                Flexible(child: _results(context)),
+              ],
+            ),
           ),
         ),
+      );
+
+  Widget _results(BuildContext context) {
+    if (_error != null) {
+      return _Hint(_error!, action: _query.isEmpty ? null : () => _search(_query));
+    }
+    if (_query.isEmpty) return const _Hint('輸入關鍵字開始找。用上下鍵選，按 Enter 打開。');
+    final found = _found;
+    if (found == null) return const _Hint('搜尋中…');
+    if (found.hits.isEmpty) return _Hint('找不到「${found.query}」');
+    return SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(vertical: OideaSpace.space1),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final (i, hit) in found.hits.indexed)
+            _HitRow(
+              hit,
+              key: hit.rowKey,
+              query: found.query,
+              selected: i == _selected,
+              onHover: () => setState(() => _selected = i),
+              onTap: () => Navigator.pop(context, hit),
+            ),
+        ],
       ),
     );
   }
+}
 
-  Widget _results() {
-    if (_error != null) {
-      return Padding(
-        padding: const EdgeInsets.all(OideaSpace.space5),
-        child: Text(_error!, style: const TextStyle(color: Colors.red)),
-      );
-    }
-    if (_query.trim().isEmpty) {
-      return Padding(
+class _Hint extends StatelessWidget {
+  const _Hint(this.text, {this.action});
+
+  final String text;
+  final VoidCallback? action;
+
+  @override
+  Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.all(OideaSpace.space5),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('開始打字以跨類別搜尋', style: TextStyle(color: Colors.grey.shade600)),
-            const SizedBox(height: OideaSpace.space2),
-            Text('提示：Ctrl/⌘ + K 隨處叫出本面板',
-                style: TextStyle(color: Colors.grey.shade500, fontSize: OideaFontSize.size12)),
+            Semantics(
+              liveRegion: true,
+              child: Text(text, style: OideaType.body.copyWith(color: context.mutedText)),
+            ),
+            if (action != null) TextButton(onPressed: action, child: const Text('重試')),
           ],
         ),
       );
-    }
-    if (_hits.isEmpty && !_loading) {
-      return Padding(
-        padding: const EdgeInsets.all(OideaSpace.space5),
-        child: Text('沒有符合「$_query」的結果', style: TextStyle(color: Colors.grey.shade600)),
-      );
-    }
-    final hl = _highlight.clamp(0, _hits.isEmpty ? 0 : _hits.length - 1);
-    return ListView.builder(
-      padding: const EdgeInsets.only(bottom: OideaSpace.space2),
-      shrinkWrap: true,
-      itemCount: _hits.length,
-      itemBuilder: (_, i) {
-        final h = _hits[i];
-        final selected = i == hl;
-        return InkWell(
-          onTap: h.onSelect,
-          onHover: (v) {
-            if (v) setState(() => _highlight = i);
-          },
+}
+
+class _HitRow extends StatelessWidget {
+  const _HitRow(
+    this.hit, {
+    super.key,
+    required this.query,
+    required this.selected,
+    required this.onHover,
+    required this.onTap,
+  });
+
+  final _Hit hit;
+  final String query;
+  final bool selected;
+  final VoidCallback onHover;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        button: true,
+        selected: selected,
+        child: InkWell(
+          canRequestFocus: false,
+          onTap: onTap,
+          onHover: (over) => over ? onHover() : null,
           child: Container(
-            color: selected ? Colors.blue.withOpacity(0.08) : null,
+            color: selected ? OideaTokens.accent.withValues(alpha: 0.1) : null,
             padding: const EdgeInsets.symmetric(horizontal: OideaSpace.space4, vertical: OideaSpace.space25),
             child: Row(
               children: [
-                Icon(h.icon, size: 18, color: h.iconColor),
+                Icon(hit.icon, size: OideaSize.iconMd, color: hit.color),
                 const SizedBox(width: OideaSpace.space3),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(h.label,
-                          style: const TextStyle(fontWeight: FontWeight.w500),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis),
-                      if (h.subtitle != null && h.subtitle!.isNotEmpty)
-                        Text(h.subtitle!,
-                            style: TextStyle(fontSize: OideaFontSize.size12, color: Colors.grey.shade600),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis),
+                      Text(hit.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: OideaType.label),
+                      if (hit.snippet?.isNotEmpty ?? false)
+                        HighlightText(hit.snippet!, query: query, maxLines: 2, style: OideaType.bodySm),
+                      Text(
+                        hit.source,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: OideaType.caption.copyWith(color: context.mutedText),
+                      ),
                     ],
                   ),
                 ),
-                if (selected)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: OideaSpace.space15, vertical: OideaSpace.space05),
-                    decoration: BoxDecoration(
-                      color: Colors.grey.shade200,
-                      borderRadius: BorderRadius.circular(OideaRadius.sm),
-                    ),
-                    child: const Text('↵', style: TextStyle(fontSize: OideaFontSize.size11)),
-                  ),
               ],
             ),
           ),
-        );
-      },
-    );
-  }
+        ),
+      );
 }

@@ -22,7 +22,7 @@ class _Rig {
     required this.refreshResult,
     this.current = 'old',
     this.serverRejects = false,
-    int maxAttempts = 10,
+    int? maxAttempts = 10,
   }) {
     socket = AuthedSocket(
       url: 'http://test',
@@ -189,36 +189,81 @@ void main() {
     });
   });
 
-  test('SocketService remembers joined channels and boards for re-join', () {
+  test('SocketService remembers joined boards for re-join', () {
     final service = SocketService(tokenProvider: () async => 't', refreshToken: () async => 't');
-    service.joinChannel('c1');
-    service.joinChannel('c2');
-    service.leaveChannel('c1');
     service.joinBoard('b1');
+    service.joinBoard('b2');
+    service.leaveBoard('b1');
 
-    expect(service.joinedChannels, {'c2'});
-    expect(service.joinedBoards, {'b1'});
+    expect(service.joinedBoards, {'b2'});
+  });
+
+  group('a chat tab stays open for days', () {
+    test('without a limit it keeps retrying for as long as there is a session', () async {
+      final rig = _Rig(refreshResult: null, current: 'stale', serverRejects: true, maxAttempts: null);
+
+      rig.socket.handleConnectError(_unauthorized, socketActive: false);
+      await _settle();
+
+      expect(rig.reconnects, greaterThan(10));
+      rig.socket.close();
+      expect(rig.socket.reconnectPending, isFalse);
+    });
+
+    test('the library does not give up on transport errors either', () {
+      final opts = AuthedSocket.buildOptions((cb) {});
+      expect(opts['reconnection'], isNot(false));
+      expect(opts['reconnectionAttempts'], isNull);
+    });
+
+    test('a late attempt still waits 30s (2^n must not overflow to 0)', () {
+      final s = AuthedSocket(
+        url: 'http://test',
+        tokenProvider: () async => 't',
+        refreshToken: () async => 't',
+        events: const [],
+        onDispatch: (_, __) {},
+      );
+      for (final attempt in [64, 65, 100, 5000]) {
+        expect(s.reconnectDelay(attempt), const Duration(seconds: 30), reason: 'attempt $attempt');
+      }
+    });
+
+    test('tells when an established connection is lost', () {
+      var lost = 0;
+      final s = AuthedSocket(
+        url: 'http://test',
+        tokenProvider: () async => 't',
+        refreshToken: () async => 't',
+        events: const [],
+        onDispatch: (_, __) {},
+        onDisconnected: () => lost++,
+      )..startForTest();
+
+      s.handleDisconnect('transport close');
+
+      expect(lost, 1);
+    });
   });
 
   group('S3: no silent message loss across reconnects', () {
-    test('chat (re)connect re-joins rooms first, then tells listeners to refetch', () {
+    test('listens to every event of the chat contract and passes each `ready` on', () {
+      expect(SocketService.chatEvents, containsAll(['ready', 'newMessage', 'messageUpdated', 'messageDeleted']));
       final service = SocketService(tokenProvider: () async => 't', refreshToken: () async => 't');
-      service.joinChannel('c1');
-      service.joinChannel('c2');
       final log = <String>[];
-      void onReconnect(dynamic _) => log.add('refetch');
-      service.addListener(SocketService.chatConnectedEvent, onReconnect);
+      void onReady(dynamic _) => log.add('refetch');
+      service.addListener('ready', onReady);
 
-      service.handleChatConnected((event, data) => log.add('$event:$data'));
-      expect(log, ['joinChannel:c1', 'joinChannel:c2', 'refetch']);
+      service.dispatch('ready', {'userId': 'me'});
+      expect(log, ['refetch']);
 
       // every reconnect, not only the first
-      service.handleChatConnected((event, data) => log.add('$event:$data'));
-      expect(log.where((e) => e == 'refetch'), hasLength(2));
+      service.dispatch('ready', {'userId': 'me'});
+      expect(log, hasLength(2));
 
-      service.removeListener(SocketService.chatConnectedEvent, onReconnect);
-      service.handleChatConnected((_, __) {});
-      expect(log.where((e) => e == 'refetch'), hasLength(2));
+      service.removeListener('ready', onReady);
+      service.dispatch('ready', {'userId': 'me'});
+      expect(log, hasLength(2));
     });
 
     test('proactively refreshes and reconnects shortly before the token expires', () async {

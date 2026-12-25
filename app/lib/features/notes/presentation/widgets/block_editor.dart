@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/network/api_client.dart';
+import '../../../../core/network/api_url.dart';
 import '../../providers/notes_providers.dart';
 import '../../../../core/theme/app_theme.dart';
 
@@ -439,11 +440,11 @@ class _BlockEditorState extends ConsumerState<BlockEditor> {
         field = const Divider(thickness: 1.4);
         break;
       case 'image':
-        final url = b.content['url'] as String? ?? '';
+        final url = resolveApiUrl(b.content['url'] as String?);
         field = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (url.isNotEmpty)
+            if (url != null)
               ClipRRect(
                 borderRadius: BorderRadius.circular(6),
                 child: Image.network(url, errorBuilder: (_, __, ___) => const Icon(Icons.broken_image)),

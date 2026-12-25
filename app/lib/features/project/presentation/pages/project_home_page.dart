@@ -48,12 +48,7 @@ class _ProjectHomePageState extends ConsumerState<ProjectHomePage> {
     final projectsAsync = ref.watch(projectsProvider(workspaceId));
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('專案'),
-        actions: [
-          IconButton(icon: const Icon(Icons.view_list), onPressed: () {}),
-        ],
-      ),
+      appBar: AppBar(title: const Text('專案')),
       body: projectsAsync.when(
         loading: () => const LoadingWidget(),
         error: (e, _) => AppErrorWidget(message: e.toString(), onRetry: () => ref.invalidate(projectsProvider(workspaceId))),

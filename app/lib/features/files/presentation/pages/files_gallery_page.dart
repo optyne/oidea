@@ -3,15 +3,21 @@ import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../core/network/api_client.dart';
+import '../../../../core/network/api_error.dart';
+import '../../../../shared/feedback.dart';
+import '../../../../shared/widgets/common_widgets.dart';
+import '../../../auth/providers/auth_provider.dart';
+import '../../../chat/models/chat_models.dart';
+import '../../../chat/state/channel_list.dart';
 import '../../../workspace/providers/workspace_provider.dart';
-import 'image_viewer_page.dart';
+import '../../file_links.dart';
+import '../../open_file.dart';
 import '../../../../core/theme/app_theme.dart';
 
 /// Notion/Affine 風格的工作空間檔案庫。按類別篩選、關鍵字搜尋、網格或清單檢視，
-/// 點圖片開全螢幕預覽、點其他檔案走 OS 處理器。
+/// 點圖片開全螢幕預覽、點其他檔案開新分頁。
 class FilesGalleryPage extends ConsumerStatefulWidget {
   const FilesGalleryPage({super.key});
 
@@ -33,6 +39,9 @@ class _FilesGalleryPageState extends ConsumerState<FilesGalleryPage> {
   bool _loading = false;
   bool _uploading = false;
   String? _error;
+
+  /// 第幾次載入。換篩選換得很快時，慢回來的舊結果不要蓋掉新的。
+  int _turn = 0;
 
   /// null = 「所有檔案」；"" = 根目錄；其它 = 特定資料夾（含子資料夾）。
   String? _selectedFolder; // null = 全部
@@ -87,6 +96,7 @@ class _FilesGalleryPageState extends ConsumerState<FilesGalleryPage> {
       });
       return;
     }
+    final turn = ++_turn;
     setState(() {
       _loading = true;
       _error = null;
@@ -103,14 +113,16 @@ class _FilesGalleryPageState extends ConsumerState<FilesGalleryPage> {
           .whereType<Map>()
           .map((m) => Map<String, dynamic>.from(m))
           .toList();
+      if (!mounted || turn != _turn) return;
       setState(() {
         _items = items;
         _total = (res['total'] as int?) ?? items.length;
         _loading = false;
       });
     } catch (e) {
+      if (!mounted || turn != _turn) return;
       setState(() {
-        _error = '載入失敗：$e';
+        _error = apiErrorMessage(e, fallback: '檔案載入失敗，請再試一次');
         _loading = false;
       });
     }
@@ -132,20 +144,17 @@ class _FilesGalleryPageState extends ConsumerState<FilesGalleryPage> {
     if (bytes == null) return;
     setState(() => _uploading = true);
     try {
-      // 上傳到當前選中的資料夾（若為「全部」則上傳到根）
-      final target = _selectedFolder == null ? null : _selectedFolder!;
       await ref.read(apiClientProvider).uploadFile(
             workspaceId: wsId,
             bytes: bytes,
             fileName: file.name,
-            folderPath: (target != null && target.isNotEmpty) ? target : null,
+            // 上傳到當前選中的資料夾（若為「全部」則上傳到根）
+            folderPath: (_selectedFolder ?? '').isEmpty ? null : _selectedFolder,
           );
       await _fetch();
       await _fetchFolders();
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('上傳失敗：$e')));
-      }
+      if (mounted) showNotice(context, apiErrorMessage(e, fallback: '上傳失敗，請再試一次'));
     } finally {
       if (mounted) setState(() => _uploading = false);
     }
@@ -172,105 +181,59 @@ class _FilesGalleryPageState extends ConsumerState<FilesGalleryPage> {
       await ref.read(apiClientProvider).deleteFile(item['id'] as String);
       await _fetch();
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('刪除失敗：$e')));
-      }
+      if (mounted) showNotice(context, apiErrorMessage(e, fallback: '刪除失敗，請再試一次'));
     }
   }
 
-  Future<void> _openFile(Map<String, dynamic> item) async {
-    final mime = (item['fileType'] as String?) ?? '';
-    final url = _resolveUrl(item['url'] as String? ?? '');
-    if (mime.startsWith('image/')) {
-      if (!mounted) return;
-      Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => ImageViewerPage(url: url, title: item['fileName'] as String? ?? '圖片'),
-      ));
-      return;
-    }
-    // 其它類型（PDF / Office / 影音…）一律走 OS 處理器
-    final uri = Uri.tryParse(url);
-    if (uri == null) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('無法解析檔案連結')));
-      }
-      return;
-    }
-    final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
-    if (!ok && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('無法打開檔案')));
-    }
+  void _openFile(Map<String, dynamic> item, {bool download = false}) => tryAction(
+        context,
+        () => openFile(context, ChatFile.fromJson(item), download: download),
+        fallback: '檔案打不開，請再試一次',
+      );
+
+  /// 後端只讓上傳的人，或工作空間的擁有者與管理員刪除。
+  bool _canDelete(Map<String, dynamic> item) {
+    final me = ref.read(authStateProvider).userId;
+    if (item['uploaderId'] == me) return true;
+    final members = ref.read(workspaceMembersProvider).valueOrNull ?? const [];
+    return members.any((m) => m.user.id == me && (m.role == 'owner' || m.role == 'admin'));
   }
 
-  /// DB 存的 url 是 `host:port/bucket/key` 而沒有 scheme，補上 http://。
-  String _resolveUrl(String raw) {
-    if (raw.isEmpty) return raw;
-    if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
-    return 'http://$raw';
-  }
-
-  IconData _iconFor(String mime) {
-    if (mime.startsWith('image/')) return Icons.image_outlined;
-    if (mime == 'application/pdf') return Icons.picture_as_pdf;
-    if (mime.startsWith('video/')) return Icons.movie_outlined;
-    if (mime.startsWith('audio/')) return Icons.music_note_outlined;
-    if (mime.contains('sheet') || mime.contains('excel') || mime.contains('csv')) {
-      return Icons.grid_on;
-    }
-    if (mime.contains('presentation') || mime.contains('powerpoint')) {
-      return Icons.slideshow;
-    }
-    if (mime.contains('word') || mime.startsWith('text/') || mime.contains('opendocument')) {
-      return Icons.description_outlined;
-    }
-    return Icons.insert_drive_file_outlined;
-  }
-
-  Color _colorFor(String mime) {
-    if (mime.startsWith('image/')) return const Color(0xFF10B981);
-    if (mime == 'application/pdf') return const Color(0xFFEF4444);
-    if (mime.startsWith('video/')) return const Color(0xFF8B5CF6);
-    if (mime.startsWith('audio/')) return const Color(0xFFF59E0B);
-    if (mime.contains('sheet') || mime.contains('excel') || mime.contains('csv')) {
-      return const Color(0xFF059669);
-    }
-    if (mime.contains('presentation') || mime.contains('powerpoint')) {
-      return const Color(0xFFDC2626);
-    }
-    if (mime.contains('word') || mime.startsWith('text/') || mime.contains('opendocument')) {
-      return const Color(0xFF2563EB);
-    }
-    return const Color(0xFF6B7280);
-  }
-
-  String _formatSize(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    if (bytes < 1024 * 1024 * 1024) return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
-    return '${(bytes / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
-  }
+  Widget _itemMenu(Map<String, dynamic> item, {double? iconSize}) => PopupMenuButton<VoidCallback>(
+        tooltip: '「${item['fileName']}」的更多動作',
+        padding: EdgeInsets.zero,
+        iconSize: iconSize,
+        onSelected: (action) => action(),
+        itemBuilder: (_) => [
+          PopupMenuItem(value: () => _openFile(item, download: true), child: const Text('下載')),
+          PopupMenuItem(value: () => _moveFile(item), child: const Text('移動到資料夾…')),
+          if (_canDelete(item))
+            PopupMenuItem(
+              value: () => _deleteFile(item),
+              child: const Text('刪除', style: TextStyle(color: Colors.red)),
+            ),
+        ],
+      );
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(workspaceMembersProvider); // 先載入，打開選單時才知道能不能刪除
     final isWide = MediaQuery.sizeOf(context).width > 760;
     final mainPane = Column(
       children: [
         _buildToolbar(),
         _buildFilterStrip(),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.all(OideaSpace.space4),
-            child: Text(_error!, style: const TextStyle(color: Colors.red)),
-          ),
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
-              : _items.isEmpty
-                  ? _emptyState()
-                  : RefreshIndicator(
-                      onRefresh: _fetch,
-                      child: _view == _ViewMode.grid ? _buildGrid() : _buildList(),
-                    ),
+              : _error != null
+                  ? AppErrorWidget(message: _error!, onRetry: _fetch)
+                  : _items.isEmpty
+                      ? _emptyState()
+                      : RefreshIndicator(
+                          onRefresh: _fetch,
+                          child: _view == _ViewMode.grid ? _buildGrid() : _buildList(),
+                        ),
         ),
       ],
     );
@@ -512,9 +475,7 @@ class _FilesGalleryPageState extends ConsumerState<FilesGalleryPage> {
       await _fetch();
       await _fetchFolders();
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('移動失敗：$e')));
-      }
+      if (mounted) showNotice(context, apiErrorMessage(e, fallback: '移動失敗，請再試一次'));
     }
   }
 
@@ -527,18 +488,23 @@ class _FilesGalleryPageState extends ConsumerState<FilesGalleryPage> {
           const SizedBox(width: OideaSpace.space3),
           if (_total > 0)
             Text('共 $_total 筆', style: TextStyle(color: Colors.grey.shade600, fontSize: OideaFontSize.size13)),
-          const Spacer(),
-          SizedBox(
-            width: 240,
-            child: TextField(
-              decoration: InputDecoration(
-                hintText: '搜尋檔名…',
-                prefixIcon: const Icon(Icons.search, size: 18),
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(vertical: OideaSpace.space25),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(OideaRadius.md)),
+          const SizedBox(width: OideaSpace.space3),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 240),
+                child: TextField(
+                  decoration: InputDecoration(
+                    hintText: '搜尋檔名…',
+                    prefixIcon: const Icon(Icons.search, size: 18),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: OideaSpace.space25),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(OideaRadius.md)),
+                  ),
+                  onChanged: _onSearchChanged,
+                ),
               ),
-              onChanged: _onSearchChanged,
             ),
           ),
           const SizedBox(width: OideaSpace.space2),
@@ -628,9 +594,9 @@ class _FilesGalleryPageState extends ConsumerState<FilesGalleryPage> {
   }
 
   Widget _gridTile(Map<String, dynamic> item) {
-    final mime = (item['fileType'] as String?) ?? '';
-    final isImage = mime.startsWith('image/');
-    final url = _resolveUrl((item['url'] as String?) ?? '');
+    final file = ChatFile.fromJson(item);
+    final mime = file.fileType;
+    final thumbnail = isPreviewableImage(mime) ? fileOpenUrl(file.url) : null;
     return InkWell(
       onTap: () => _openFile(item),
       borderRadius: BorderRadius.circular(OideaRadius.md),
@@ -646,10 +612,10 @@ class _FilesGalleryPageState extends ConsumerState<FilesGalleryPage> {
               child: ClipRRect(
                 borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
                 child: Container(
-                  color: _colorFor(mime).withOpacity(0.08),
-                  child: isImage
+                  color: fileColor(mime).withValues(alpha: 0.08),
+                  child: thumbnail != null
                       ? Image.network(
-                          url,
+                          thumbnail,
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) => _iconPlaceholder(mime),
                           loadingBuilder: (_, child, p) =>
@@ -669,30 +635,19 @@ class _FilesGalleryPageState extends ConsumerState<FilesGalleryPage> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          (item['fileName'] as String?) ?? '',
+                          file.fileName,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: OideaFontSize.size12, fontWeight: FontWeight.w500),
                         ),
                         Text(
-                          _formatSize((item['fileSize'] as int?) ?? 0),
+                          formatFileSize(file.fileSize),
                           style: TextStyle(fontSize: OideaFontSize.size10, color: Colors.grey.shade600),
                         ),
                       ],
                     ),
                   ),
-                  PopupMenuButton<String>(
-                    padding: EdgeInsets.zero,
-                    iconSize: 16,
-                    onSelected: (v) {
-                      if (v == 'delete') _deleteFile(item);
-                      if (v == 'move') _moveFile(item);
-                    },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'move', child: Text('移動到資料夾…')),
-                      PopupMenuItem(value: 'delete', child: Text('刪除', style: TextStyle(color: Colors.red))),
-                    ],
-                  ),
+                  _itemMenu(item, iconSize: 16),
                 ],
               ),
             ),
@@ -704,7 +659,7 @@ class _FilesGalleryPageState extends ConsumerState<FilesGalleryPage> {
 
   Widget _iconPlaceholder(String mime) {
     return Center(
-      child: Icon(_iconFor(mime), size: 42, color: _colorFor(mime)),
+      child: Icon(fileIcon(mime), size: 42, color: fileColor(mime)),
     );
   }
 
@@ -715,40 +670,34 @@ class _FilesGalleryPageState extends ConsumerState<FilesGalleryPage> {
       separatorBuilder: (_, __) => const Divider(height: 1),
       itemBuilder: (_, i) {
         final item = _items[i];
-        final mime = (item['fileType'] as String?) ?? '';
+        final file = ChatFile.fromJson(item);
+        final mime = file.fileType;
         final uploader = item['uploader'] as Map?;
+        final channel = item['channel'] as Map?;
         return ListTile(
           leading: Container(
             width: 40,
             height: 40,
             decoration: BoxDecoration(
-              color: _colorFor(mime).withOpacity(0.12),
+              color: fileColor(mime).withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(OideaRadius.md),
             ),
-            child: Icon(_iconFor(mime), color: _colorFor(mime)),
+            child: Icon(fileIcon(mime), color: fileColor(mime)),
           ),
           title: Text(
-            (item['fileName'] as String?) ?? '',
+            file.fileName,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
           subtitle: Text(
             [
-              _formatSize((item['fileSize'] as int?) ?? 0),
+              formatFileSize(file.fileSize),
               if (uploader?['displayName'] != null) '上傳者：${uploader!['displayName']}',
+              if (channel?['displayName'] != null) '在「${channel!['displayName']}」',
             ].join(' · '),
             style: TextStyle(fontSize: OideaFontSize.size11, color: Colors.grey.shade600),
           ),
-          trailing: PopupMenuButton<String>(
-            onSelected: (v) {
-              if (v == 'delete') _deleteFile(item);
-              if (v == 'move') _moveFile(item);
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'move', child: Text('移動到資料夾…')),
-              PopupMenuItem(value: 'delete', child: Text('刪除', style: TextStyle(color: Colors.red))),
-            ],
-          ),
+          trailing: _itemMenu(item),
           onTap: () => _openFile(item),
         );
       },

@@ -30,11 +30,6 @@ class _MeetingRoomPageState extends ConsumerState<MeetingRoomPage> {
           loading: () => const Text('載入中...', style: TextStyle(color: Colors.white)),
           error: (_, __) => const Text('會議', style: TextStyle(color: Colors.white)),
         ),
-        actions: [
-          IconButton(icon: const Icon(Icons.people, color: Colors.white), onPressed: () {}),
-          IconButton(icon: const Icon(Icons.chat, color: Colors.white), onPressed: () {}),
-          IconButton(icon: const Icon(Icons.more_vert, color: Colors.white), onPressed: () {}),
-        ],
       ),
       body: Column(
         children: [

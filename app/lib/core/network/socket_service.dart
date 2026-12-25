@@ -29,8 +29,9 @@ typedef AccessTokenProvider = Future<String?> Function();
 /// access token expires the server emits `auth_expired` and disconnects; a
 /// stale token is rejected with a connect error `{code: "unauthorized"}`.
 /// socket_io_client retries neither, so this class refreshes the token (via
-/// the shared single-flight refresh) and reconnects itself, with backoff and
-/// a bounded number of attempts. If there is no session left it stops.
+/// the shared single-flight refresh) and reconnects itself, with backoff. It
+/// keeps trying for as long as there is a session (a laptop may be offline for
+/// hours); if there is no session left it stops.
 ///
 /// To keep the gap small it also reconnects on its own [proactiveRefreshLead]
 /// before the handshake token expires: refresh first, then a quick
@@ -45,8 +46,9 @@ class AuthedSocket {
     required this.events,
     required this.onDispatch,
     this.onConnected,
+    this.onDisconnected,
     this.baseReconnectDelay = const Duration(seconds: 1),
-    this.maxReconnectAttempts = 10,
+    this.maxReconnectAttempts,
     this.proactiveRefreshLead = const Duration(seconds: 60),
     DateTime Function()? clock,
     @visibleForTesting void Function()? reconnectOverride,
@@ -59,8 +61,13 @@ class AuthedSocket {
   final List<String> events;
   final void Function(String event, dynamic data) onDispatch;
   final void Function(IO.Socket socket)? onConnected;
+
+  /// The established connection was lost (or is being replaced).
+  final void Function()? onDisconnected;
   final Duration baseReconnectDelay;
-  final int maxReconnectAttempts;
+
+  /// Null: no limit.
+  final int? maxReconnectAttempts;
 
   /// How long before the handshake token's `exp` to refresh and reconnect.
   final Duration proactiveRefreshLead;
@@ -106,9 +113,10 @@ class AuthedSocket {
         .setAuthFn(authFn)
         .disableAutoConnect()
         .enableForceNew()
+        // No attempt limit: the library default is to keep trying.
         .enableReconnection()
-        .setReconnectionAttempts(10)
         .setReconnectionDelay(2000)
+        .setReconnectionDelayMax(15000)
         .build();
   }
 
@@ -240,6 +248,7 @@ class AuthedSocket {
   @visibleForTesting
   void handleDisconnect(String reason) {
     _cancelProactive();
+    onDisconnected?.call();
     if (needsManualReconnect(reason)) _scheduleReconnect();
   }
 
@@ -256,7 +265,8 @@ class AuthedSocket {
   /// Delay before reconnect attempt [attempt] (1-based): 1s, 2s, 4s … max 30s.
   @visibleForTesting
   Duration reconnectDelay(int attempt) {
-    final ms = baseReconnectDelay.inMilliseconds * math.pow(2, math.max(0, attempt - 1));
+    // The exponent is capped: 2^64 overflows to 0 and would retry in a hot loop.
+    final ms = baseReconnectDelay.inMilliseconds * math.pow(2, (attempt - 1).clamp(0, 16));
     return Duration(milliseconds: math.min(ms.toInt(), 30000));
   }
 
@@ -264,7 +274,8 @@ class AuthedSocket {
     if (_stopped) return;
     // `auth_expired` is followed by a server disconnect: one reconnect only.
     if (_reconnectTimer?.isActive ?? false) return;
-    if (_reconnectAttempts >= maxReconnectAttempts) return;
+    final max = maxReconnectAttempts;
+    if (max != null && _reconnectAttempts >= max) return;
     _reconnectAttempts++;
     _reconnectTimer = Timer(reconnectDelay(_reconnectAttempts), () {
       if (_stopped) return;
@@ -299,15 +310,34 @@ class SocketService {
   final AccessTokenProvider _tokenProvider;
   final AccessTokenProvider _refreshToken;
 
-  /// Dispatched (no payload) after the chat socket (re)connects and its rooms
-  /// were re-joined. Messages broadcast while it was down are not replayed, so
-  /// pages that show messages refetch on this event.
+  /// What the server pushes on the default (chat) namespace. The server decides
+  /// which rooms a user is in, so there is nothing to join from here. `ready`
+  /// comes once every room is joined; events sent while the socket was down are
+  /// not replayed, so whoever shows chat data refetches on `ready`.
+  static const chatEvents = [
+    'ready',
+    'newMessage',
+    'messageUpdated',
+    'messageDeleted',
+    'reactionUpdated',
+    'pinUpdated',
+    'channelAdded',
+    'channelUpdated',
+    'channelRemoved',
+    'channelRead',
+    'notification',
+    'presence',
+    'userTyping',
+    'userStopTyping',
+  ];
+
+  /// Local events (no payload): the chat connection came up / went down.
   static const chatConnectedEvent = 'chat:connected';
+  static const chatDisconnectedEvent = 'chat:disconnected';
 
   AuthedSocket? _chat;
   AuthedSocket? _board;
 
-  final Set<String> _channels = {};
   final Set<String> _boards = {};
 
   /// 允許多處訂閱同一事件；請用 [removeListener] 傳入相同函式參考以移除。
@@ -330,33 +360,23 @@ class SocketService {
       url: base,
       tokenProvider: _tokenProvider,
       refreshToken: _refreshToken,
-      events: const ['newMessage', 'userTyping', 'userStopTyping'],
-      onDispatch: _dispatch,
-      // Rooms are per connection: re-join after every (re)connect.
-      onConnected: (s) => handleChatConnected(s.emit),
+      events: chatEvents,
+      onDispatch: dispatch,
+      onConnected: (_) => dispatch(chatConnectedEvent, null),
+      onDisconnected: () => dispatch(chatDisconnectedEvent, null),
     )..open();
     _board = AuthedSocket(
       url: '$base/whiteboard',
       tokenProvider: _tokenProvider,
       refreshToken: _refreshToken,
       events: const ['remoteUpdate', 'boardState'],
-      onDispatch: _dispatch,
+      onDispatch: dispatch,
       onConnected: (s) {
         for (final id in _boards) {
           s.emit('joinBoard', id);
         }
       },
     )..open();
-  }
-
-  /// Chat (re)connected: re-join every channel, then tell listeners of
-  /// [chatConnectedEvent] to refetch.
-  @visibleForTesting
-  void handleChatConnected(void Function(String event, dynamic data) emit) {
-    for (final id in _channels) {
-      emit('joinChannel', id);
-    }
-    _dispatch(chatConnectedEvent, null);
   }
 
   void disconnect() {
@@ -366,7 +386,9 @@ class SocketService {
     _board = null;
   }
 
-  void _dispatch(String event, dynamic data) {
+  /// Hands an event to its listeners. Tests call it to play the server.
+  @visibleForTesting
+  void dispatch(String event, dynamic data) {
     final list = _listeners[event];
     if (list == null) return;
     for (final fn in List<void Function(dynamic)>.from(list)) {
@@ -382,51 +404,20 @@ class SocketService {
     _listeners[event]?.remove(handler);
   }
 
-  @Deprecated('Use addListener')
-  void on(String event, Function handler) {
-    addListener(event, (d) => handler(d));
-  }
-
-  @Deprecated('Use removeListener with the same callback reference')
-  void off(String event) {
-    _listeners.remove(event);
-  }
-
-  /// Rooms joined so far; re-joined on every (re)connect.
-  @visibleForTesting
-  Set<String> get joinedChannels => Set.unmodifiable(_channels);
-
+  /// Boards joined so far; re-joined on every (re)connect.
   @visibleForTesting
   Set<String> get joinedBoards => Set.unmodifiable(_boards);
 
-  // Joins are only emitted while connected; otherwise the next `connect`
-  // re-joins everything, so a join is never sent twice.
-  void joinChannel(String channelId) {
-    _channels.add(channelId);
-    if (_chat?.isConnected ?? false) _chat!.emit('joinChannel', channelId);
-  }
-
-  void leaveChannel(String channelId) {
-    _channels.remove(channelId);
-    if (_chat?.isConnected ?? false) _chat!.emit('leaveChannel', channelId);
-  }
-
-  void sendMessage(String channelId, String content, {String? parentId}) {
-    _chat?.emit('sendMessage', {
-      'channelId': channelId,
-      'content': content,
-      'parentId': parentId,
-    });
-  }
-
   void startTyping(String channelId) {
-    _chat?.emit('typing', {'channelId': channelId});
+    if (isConnected) _chat!.emit('typing', {'channelId': channelId});
   }
 
   void stopTyping(String channelId) {
-    _chat?.emit('stopTyping', {'channelId': channelId});
+    if (isConnected) _chat!.emit('stopTyping', {'channelId': channelId});
   }
 
+  // Joins are only emitted while connected; otherwise the next `connect`
+  // re-joins everything, so a join is never sent twice.
   void joinBoard(String boardId) {
     _boards.add(boardId);
     if (_board?.isConnected ?? false) _board!.emit('joinBoard', boardId);

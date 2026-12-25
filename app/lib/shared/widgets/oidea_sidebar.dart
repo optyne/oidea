@@ -1,19 +1,25 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/network/api_client.dart';
+import '../../core/network/api_error.dart';
+import '../../core/platform/physical_keyboard.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/theme_mode_provider.dart';
-import '../../features/admin/providers/admin_providers.dart';
 import '../../features/auth/providers/auth_provider.dart';
+import '../../features/chat/state/channel_list.dart';
+import '../../features/notifications/providers/notifications_provider.dart';
+import '../../features/search/presentation/widgets/command_palette.dart';
 import '../../features/shortcuts/presentation/widgets/shortcuts_cheatsheet.dart';
 import '../../features/workspace/providers/workspace_provider.dart';
 import '../../features/workspace/workspace_slug.dart';
 import '../../features/workspace/workspace_storage.dart';
-import '../pages/main_shell.dart';
+import '../navigation/nav_items.dart';
 import 'common_widgets.dart';
+import 'count_badge.dart';
 
 const double kOideaSidebarExpanded = 240;
 const double kOideaSidebarCollapsed = 64;
@@ -21,87 +27,93 @@ const double kOideaSidebarCollapsed = 64;
 /// 側欄是否收合（呼應 prototype 的 layout: expanded / collapsed）。
 final sidebarCollapsedProvider = StateProvider<bool>((ref) => false);
 
-/// 主要導覽項目，對應 main_shell 的 8 個路由。
-class _NavItem {
-  final String label;
-  final IconData icon;
-  final String route;
-  final int index;
-  const _NavItem(this.label, this.icon, this.route, this.index);
-}
-
-const _navItems = <_NavItem>[
-  _NavItem('通訊', Icons.chat_bubble_outline, '/chat', 0),
-  _NavItem('專案', Icons.dashboard_outlined, '/projects', 1),
-  _NavItem('會議', Icons.videocam_outlined, '/meetings', 2),
-  _NavItem('白板', Icons.draw_outlined, '/whiteboard', 3),
-  _NavItem('筆記', Icons.article_outlined, '/notes', 4),
-  _NavItem('檔案', Icons.folder_outlined, '/files', 5),
-  _NavItem('試算表', Icons.grid_on_outlined, '/sheets', 6),
-  _NavItem('ERP', Icons.business_center_outlined, '/erp', 7),
-];
-
-/// 「後台」：只對有任一後台權限的人顯示（見 [hasAdminAccessProvider]）。
-/// index 接在固定項目後面，main_shell 的底部導覽也用同一個 8。
-const _adminNavItem = _NavItem('後台', Icons.admin_panel_settings_outlined, '/admin', 8);
-
-/// 對應 prototype 的 OideaSidebar：深色、頂端 workspace switcher、中段導覽、
-/// 底端設定/主題/使用者。點選項目切換 tab + go_router route。
+/// 對應 prototype 的 OideaSidebar：深色、頂端 workspace switcher、中段搜尋、通知與導覽、
+/// 底端設定/主題/使用者。
+///
+/// 手機上放在抽屜裡（[inDrawer]）：不能收合，點了要去的地方就把抽屜關上。
 class OideaSidebar extends ConsumerWidget {
-  const OideaSidebar({super.key});
+  const OideaSidebar({super.key, this.location = '', this.inDrawer = false});
+
+  /// 目前的網址路徑，用來標出人在哪一項。
+  final String location;
+  final bool inDrawer;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final collapsed = ref.watch(sidebarCollapsedProvider);
-    final tabIndex = ref.watch(currentTabProvider);
-    final showAdmin = ref.watch(hasAdminAccessProvider);
-    final width = collapsed ? kOideaSidebarCollapsed : kOideaSidebarExpanded;
+    final collapsed = !inDrawer && ref.watch(sidebarCollapsedProvider);
+    final chat = ref.watch(chatBadgeProvider);
+    final notifications = ref.watch(unreadNotificationCountProvider);
 
+    void go(String route) {
+      if (inDrawer) Scaffold.maybeOf(context)?.closeDrawer();
+      context.go(route);
+    }
+
+    final content = Material(
+      color: OideaTokens.sidebarBg,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _WorkspaceSwitcher(collapsed: collapsed),
+          Container(height: 1, color: OideaTokens.sidebarDivider),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.symmetric(vertical: OideaSpace.space2),
+              children: [
+                _SidebarItem(
+                  icon: Icons.search,
+                  label: '搜尋',
+                  hint: !hasPhysicalKeyboard
+                      ? null
+                      : defaultTargetPlatform == TargetPlatform.macOS
+                          ? '⌘ K'
+                          : 'Ctrl K',
+                  collapsed: collapsed,
+                  onTap: () => showCommandPalette(context),
+                ),
+                _SidebarItem(
+                  icon: Icons.notifications_none_outlined,
+                  label: '通知',
+                  count: notifications,
+                  urgent: true,
+                  active: location == '/notifications',
+                  collapsed: collapsed,
+                  onTap: () => go('/notifications'),
+                ),
+                const SizedBox(height: OideaSpace.space2),
+                for (final item in ref.watch(navItemsProvider))
+                  _SidebarItem(
+                    icon: item.icon,
+                    label: item.label,
+                    count: item == chatNavItem ? chat.count : 0,
+                    urgent: chat.mentioned,
+                    active: item.matches(location),
+                    collapsed: collapsed,
+                    onTap: () => go(item.route),
+                  ),
+              ],
+            ),
+          ),
+          Container(height: 1, color: OideaTokens.sidebarDivider),
+          _BottomArea(collapsed: collapsed, canCollapse: !inDrawer, go: go),
+        ],
+      ),
+    );
+    if (inDrawer) return content;
+
+    final width = collapsed ? kOideaSidebarCollapsed : kOideaSidebarExpanded;
     return AnimatedContainer(
       duration: const Duration(milliseconds: 200),
       curve: Curves.easeOutCubic,
       width: width,
-      color: OideaTokens.sidebarBg,
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _WorkspaceSwitcher(collapsed: collapsed),
-              Container(height: 1, color: OideaTokens.sidebarDivider),
-              const SizedBox(height: OideaSpace.space15),
-              // 導覽
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: OideaSpace.space05),
-                child: Column(
-                  children: [
-                    for (final item in [..._navItems, if (showAdmin) _adminNavItem])
-                      _SidebarItem(
-                        icon: item.icon,
-                        label: item.label,
-                        active: tabIndex == item.index,
-                        collapsed: collapsed,
-                        onTap: () {
-                          ref.read(currentTabProvider.notifier).state = item.index;
-                          context.go(item.route);
-                        },
-                      ),
-                  ],
-                ),
-              ),
-              const Spacer(),
-              Container(height: 1, color: OideaTokens.sidebarDivider),
-              const _BottomArea(),
-            ],
-          ),
-          // 收合切換鈕 —— 貼在右緣
-          Positioned(
-            right: collapsed ? (kOideaSidebarCollapsed / 2 - 11) : -11,
-            bottom: 120,
-            child: _CollapseToggle(collapsed: collapsed),
-          ),
-        ],
+      // 內容一次就排成最後的寬度，收合的動畫途中不會擠壞。
+      child: ClipRect(
+        child: OverflowBox(
+          alignment: Alignment.topLeft,
+          minWidth: width,
+          maxWidth: width,
+          child: content,
+        ),
       ),
     );
   }
@@ -127,17 +139,22 @@ class _WorkspaceSwitcher extends ConsumerWidget {
     }
     final name = (current?['name'] as String?) ?? 'Oidea';
     final initials = _initialsOf(name);
+    final people = ref.watch(workspaceMembersProvider).valueOrNull?.length ?? 0;
+    void openMenu() => _showMenu(context, ref, maps, currentId);
 
     return Padding(
       padding: EdgeInsets.symmetric(
         horizontal: collapsed ? 8 : 14,
         vertical: OideaSpace.space3,
       ),
-      child: Material(
-        color: Colors.transparent,
+      child: Semantics(
+        button: true,
+        label: '$name，切換工作空間',
+        onTap: openMenu,
+        excludeSemantics: true,
         child: InkWell(
           borderRadius: BorderRadius.circular(OideaRadius.md),
-          onTap: () => _showMenu(context, ref, maps, currentId),
+          onTap: openMenu,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: OideaSpace.space2, vertical: OideaSpace.space15),
             child: Row(
@@ -177,14 +194,15 @@ class _WorkspaceSwitcher extends ConsumerWidget {
                             height: 1.3,
                           ),
                         ),
-                        const Text(
-                          'Free plan',
-                          style: TextStyle(
-                            color: Color(0x66FFFFFF),
-                            fontSize: OideaFontSize.size11,
-                            height: 1.2,
+                        if (people > 0)
+                          Text(
+                            '$people 位成員',
+                            style: const TextStyle(
+                              color: OideaTokens.sidebarTextDim,
+                              fontSize: OideaFontSize.size12,
+                              height: 1.2,
+                            ),
                           ),
-                        ),
                       ],
                     ),
                   ),
@@ -339,10 +357,10 @@ class _WorkspaceSwitcher extends ConsumerWidget {
       } on DioException catch (e) {
         final code = e.response?.statusCode;
         if (code == 409 || code == 400) continue;
-        messenger?.showSnackBar(SnackBar(content: Text('建立失敗：${e.message ?? e}')));
+        messenger?.showSnackBar(SnackBar(content: Text(apiErrorMessage(e, fallback: '建立失敗，請稍後再試'))));
         return;
-      } catch (e) {
-        messenger?.showSnackBar(SnackBar(content: Text('建立失敗：$e')));
+      } catch (_) {
+        messenger?.showSnackBar(const SnackBar(content: Text('建立失敗，請稍後再試')));
         return;
       }
     }
@@ -350,83 +368,103 @@ class _WorkspaceSwitcher extends ConsumerWidget {
   }
 }
 
-class _SidebarItem extends StatefulWidget {
-  final IconData icon;
-  final String label;
-  final bool active;
-  final bool collapsed;
-  final VoidCallback onTap;
-
+/// 側欄的一列。收合時只剩圖示，名稱改用滑過的提示與語意標籤。
+class _SidebarItem extends StatelessWidget {
   const _SidebarItem({
     required this.icon,
     required this.label,
-    required this.active,
     required this.collapsed,
     required this.onTap,
+    this.active = false,
+    this.count = 0,
+    this.urgent = false,
+    this.hint,
   });
 
-  @override
-  State<_SidebarItem> createState() => _SidebarItemState();
-}
+  final IconData icon;
+  final String label;
+  final bool collapsed;
+  final VoidCallback onTap;
+  final bool active;
 
-class _SidebarItemState extends State<_SidebarItem> {
-  bool _hover = false;
+  /// 未讀數，0 就不顯示。
+  final int count;
+  final bool urgent;
+
+  /// 右邊的小字（快捷鍵）。
+  final String? hint;
 
   @override
   Widget build(BuildContext context) {
-    final Color bg;
-    if (widget.active) {
-      bg = OideaTokens.sidebarItemActive;
-    } else if (_hover) {
-      bg = OideaTokens.sidebarItemHover;
-    } else {
-      bg = Colors.transparent;
-    }
-    final fg = widget.active ? Colors.white : OideaTokens.sidebarText;
+    final fg = active ? Colors.white : OideaTokens.sidebarText;
+    final badge = count == 0 ? null : CountBadge(count, urgent: urgent, onDark: true);
+    final radius = BorderRadius.circular(7);
 
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: Container(
-          height: 34,
-          margin: const EdgeInsets.symmetric(horizontal: OideaSpace.space2, vertical: 1),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(7),
-          ),
-          child: Row(
-            mainAxisAlignment: widget.collapsed ? MainAxisAlignment.center : MainAxisAlignment.start,
-            children: [
-              // active indicator bar
-              if (widget.active && !widget.collapsed)
-                Container(
-                  width: 3,
-                  height: 18,
-                  decoration: const BoxDecoration(
-                    color: OideaTokens.accent,
-                    borderRadius: BorderRadius.horizontal(right: Radius.circular(2)),
-                  ),
-                ),
-              SizedBox(width: widget.collapsed ? 0 : (widget.active ? 9 : 12)),
-              Icon(widget.icon, size: 18, color: fg),
-              if (!widget.collapsed) ...[
-                const SizedBox(width: OideaSpace.space25),
-                Expanded(
-                  child: Text(
-                    widget.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: OideaFontSize.size13,
-                      color: fg,
-                      fontWeight: widget.active ? FontWeight.w500 : FontWeight.w400,
-                    ),
-                  ),
-                ),
-              ],
-            ],
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: OideaSpace.space2, vertical: 1),
+      child: Semantics(
+        button: true,
+        selected: active,
+        label: count == 0 ? label : '$label，$count 則未讀',
+        onTap: onTap,
+        excludeSemantics: true,
+        child: Tooltip(
+          message: collapsed ? label : '',
+          child: Material(
+            color: active ? OideaTokens.sidebarItemActive : Colors.transparent,
+            borderRadius: radius,
+            child: InkWell(
+              borderRadius: radius,
+              hoverColor: OideaTokens.sidebarItemHover,
+              onTap: onTap,
+              child: SizedBox(
+                height: 34,
+                child: collapsed
+                    ? Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          Icon(icon, size: 18, color: fg),
+                          if (badge != null) Positioned(top: 0, right: 0, child: badge),
+                        ],
+                      )
+                    : Row(
+                        children: [
+                          // active indicator bar
+                          if (active)
+                            Container(
+                              width: 3,
+                              height: 18,
+                              decoration: const BoxDecoration(
+                                color: OideaTokens.accent,
+                                borderRadius: BorderRadius.horizontal(right: Radius.circular(2)),
+                              ),
+                            ),
+                          SizedBox(width: active ? 9 : 12),
+                          Icon(icon, size: 18, color: fg),
+                          const SizedBox(width: OideaSpace.space25),
+                          Expanded(
+                            child: Text(
+                              label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: OideaFontSize.size13,
+                                color: fg,
+                                fontWeight: active ? FontWeight.w500 : FontWeight.w400,
+                              ),
+                            ),
+                          ),
+                          if (hint != null)
+                            Text(
+                              hint!,
+                              style: const TextStyle(fontSize: OideaFontSize.size12, color: OideaTokens.sidebarTextDim),
+                            ),
+                          if (badge != null) badge,
+                          const SizedBox(width: OideaSpace.space2),
+                        ],
+                      ),
+              ),
+            ),
           ),
         ),
       ),
@@ -435,35 +473,41 @@ class _SidebarItemState extends State<_SidebarItem> {
 }
 
 class _BottomArea extends ConsumerWidget {
-  const _BottomArea();
+  const _BottomArea({required this.collapsed, required this.canCollapse, required this.go});
+
+  final bool collapsed;
+  final bool canCollapse;
+  final void Function(String route) go;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final collapsed = ref.watch(sidebarCollapsedProvider);
     final themeMode = ref.watch(themeModeProvider);
     final auth = ref.watch(authStateProvider);
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final name = auth.displayName ?? auth.email ?? '我';
+    void openProfile() => _showProfileSheet(context, ref, auth);
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: OideaSpace.space2),
       child: Column(
         children: [
           // 提醒
-          _PlainButton(
-            icon: Icons.notifications_none_outlined,
+          _SidebarItem(
+            icon: Icons.alarm,
             label: '提醒',
             collapsed: collapsed,
-            onTap: () => context.push('/reminders'),
+            onTap: () => go('/reminders'),
           ),
           // 快捷鍵
-          _PlainButton(
-            icon: Icons.keyboard_outlined,
-            label: '快捷鍵',
-            collapsed: collapsed,
-            onTap: () => showShortcutsCheatsheet(context),
-          ),
+          if (hasPhysicalKeyboard)
+            _SidebarItem(
+              icon: Icons.keyboard_outlined,
+              label: '快捷鍵',
+              collapsed: collapsed,
+              onTap: () => showShortcutsCheatsheet(context),
+            ),
           // 主題切換
-          _PlainButton(
+          _SidebarItem(
             icon: isDark ? Icons.wb_sunny_outlined : Icons.dark_mode_outlined,
             label: isDark ? '亮色模式' : '暗色模式',
             collapsed: collapsed,
@@ -477,78 +521,92 @@ class _BottomArea extends ConsumerWidget {
                   );
             },
           ),
+          if (canCollapse)
+            _SidebarItem(
+              icon: collapsed ? Icons.keyboard_double_arrow_right : Icons.keyboard_double_arrow_left,
+              label: collapsed ? '展開側欄' : '收合側欄',
+              collapsed: collapsed,
+              onTap: () => ref.read(sidebarCollapsedProvider.notifier).state = !collapsed,
+            ),
           Container(
             height: 1,
             margin: const EdgeInsets.symmetric(horizontal: OideaSpace.space4, vertical: OideaSpace.space1),
             color: OideaTokens.sidebarDivider,
           ),
           // 使用者
-          InkWell(
-            onTap: () => _showProfileSheet(context, ref, auth),
-            child: Padding(
-              padding: EdgeInsets.symmetric(
-                horizontal: collapsed ? 0 : 14,
-                vertical: OideaSpace.space2,
-              ),
-              child: Row(
-                mainAxisAlignment:
-                    collapsed ? MainAxisAlignment.center : MainAxisAlignment.start,
-                children: [
-                  Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      Container(
-                        width: 28,
-                        height: 28,
-                        decoration: const BoxDecoration(
-                          shape: BoxShape.circle,
-                          gradient: LinearGradient(
-                            colors: [OideaTokens.accent, OideaTokens.accent2],
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                          ),
-                        ),
-                        alignment: Alignment.center,
-                        child: Text(
-                          _avatarInitials(auth.displayName ?? auth.email ?? '?'),
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: OideaFontSize.size11,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      Positioned(
-                        right: 0,
-                        bottom: 0,
-                        child: Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF10B981),
+          Semantics(
+            button: true,
+            label: '$name，個人設定',
+            onTap: openProfile,
+            excludeSemantics: true,
+            child: InkWell(
+              hoverColor: OideaTokens.sidebarItemHover,
+              onTap: openProfile,
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: collapsed ? 0 : 14,
+                  vertical: OideaSpace.space2,
+                ),
+                child: Row(
+                  mainAxisAlignment:
+                      collapsed ? MainAxisAlignment.center : MainAxisAlignment.start,
+                  children: [
+                    Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Container(
+                          width: 28,
+                          height: 28,
+                          decoration: const BoxDecoration(
                             shape: BoxShape.circle,
-                            border: Border.all(color: OideaTokens.sidebarBg, width: 1.5),
+                            gradient: LinearGradient(
+                              colors: [OideaTokens.accent, OideaTokens.accent2],
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                            ),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            _avatarInitials(name),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: OideaFontSize.size11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        Positioned(
+                          right: 0,
+                          bottom: 0,
+                          child: Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF10B981),
+                              shape: BoxShape.circle,
+                              border: Border.all(color: OideaTokens.sidebarBg, width: 1.5),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (!collapsed) ...[
+                      const SizedBox(width: OideaSpace.space25),
+                      Expanded(
+                        child: Text(
+                          name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: OideaTokens.sidebarText,
+                            fontSize: OideaFontSize.size12,
+                            fontWeight: FontWeight.w500,
                           ),
                         ),
                       ),
                     ],
-                  ),
-                  if (!collapsed) ...[
-                    const SizedBox(width: OideaSpace.space25),
-                    Expanded(
-                      child: Text(
-                        auth.displayName ?? auth.email ?? 'You',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: OideaTokens.sidebarText,
-                          fontSize: OideaFontSize.size12,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
                   ],
-                ],
+                ),
               ),
             ),
           ),
@@ -565,6 +623,7 @@ class _BottomArea extends ConsumerWidget {
 
   void _showProfileSheet(BuildContext context, WidgetRef ref, AuthState auth) {
     final nameController = TextEditingController(text: auth.displayName ?? '');
+    final problem = ValueNotifier<String?>(null);
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -609,12 +668,16 @@ class _BottomArea extends ConsumerWidget {
               ],
             ),
             const SizedBox(height: OideaSpace.space6),
-            TextField(
-              controller: nameController,
-              decoration: const InputDecoration(
-                labelText: '顯示名稱',
-                border: OutlineInputBorder(),
-                isDense: true,
+            ValueListenableBuilder(
+              valueListenable: problem,
+              builder: (_, errorText, __) => TextField(
+                controller: nameController,
+                decoration: InputDecoration(
+                  labelText: '顯示名稱',
+                  errorText: errorText,
+                  border: const OutlineInputBorder(),
+                  isDense: true,
+                ),
               ),
             ),
             const SizedBox(height: OideaSpace.space3),
@@ -632,11 +695,8 @@ class _BottomArea extends ConsumerWidget {
                     );
                   }
                 } catch (e) {
-                  if (ctx.mounted) {
-                    ScaffoldMessenger.of(ctx).showSnackBar(
-                      SnackBar(content: Text('更新失敗：$e')),
-                    );
-                  }
+                  // 提示列會被這張卡片蓋住，所以寫在欄位下面。
+                  if (ctx.mounted) problem.value = apiErrorMessage(e, fallback: '更新失敗，請再試一次');
                 }
               },
               child: const Text('更新名稱'),
@@ -647,7 +707,7 @@ class _BottomArea extends ConsumerWidget {
               label: const Text('我的資料'),
               onPressed: () {
                 Navigator.pop(ctx);
-                context.go('/profile');
+                go('/profile');
               },
             ),
             const Divider(height: 32),
@@ -669,90 +729,6 @@ class _BottomArea extends ConsumerWidget {
         ),
       ),
     ).then((_) => nameController.dispose());
-  }
-}
-
-class _PlainButton extends StatefulWidget {
-  final IconData icon;
-  final String label;
-  final bool collapsed;
-  final VoidCallback onTap;
-  const _PlainButton({
-    required this.icon,
-    required this.label,
-    required this.collapsed,
-    required this.onTap,
-  });
-
-  @override
-  State<_PlainButton> createState() => _PlainButtonState();
-}
-
-class _PlainButtonState extends State<_PlainButton> {
-  bool _hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: Container(
-          height: 32,
-          margin: const EdgeInsets.symmetric(horizontal: OideaSpace.space2, vertical: 1),
-          decoration: BoxDecoration(
-            color: _hover ? OideaTokens.sidebarItemHover : Colors.transparent,
-            borderRadius: BorderRadius.circular(7),
-          ),
-          padding: EdgeInsets.symmetric(horizontal: widget.collapsed ? 0 : 14),
-          child: Row(
-            mainAxisAlignment:
-                widget.collapsed ? MainAxisAlignment.center : MainAxisAlignment.start,
-            children: [
-              Icon(widget.icon, size: 16, color: OideaTokens.sidebarTextDim),
-              if (!widget.collapsed) ...[
-                const SizedBox(width: OideaSpace.space25),
-                Text(
-                  widget.label,
-                  style: const TextStyle(
-                    fontSize: OideaFontSize.size13,
-                    color: OideaTokens.sidebarTextDim,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _CollapseToggle extends ConsumerWidget {
-  final bool collapsed;
-  const _CollapseToggle({required this.collapsed});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return Material(
-      color: const Color(0xFF2A2A3E),
-      shape: const CircleBorder(side: BorderSide(color: Color(0x26FFFFFF), width: 1)),
-      elevation: 3,
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: () => ref.read(sidebarCollapsedProvider.notifier).state = !collapsed,
-        child: SizedBox(
-          width: 22,
-          height: 22,
-          child: Icon(
-            collapsed ? Icons.chevron_right : Icons.chevron_left,
-            size: 14,
-            color: const Color(0x99FFFFFF),
-          ),
-        ),
-      ),
-    );
   }
 }
 

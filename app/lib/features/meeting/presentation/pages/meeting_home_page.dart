@@ -83,7 +83,6 @@ class _MeetingHomePageState extends ConsumerState<MeetingHomePage> {
               style: TextStyle(fontSize: OideaFontSize.size11, fontWeight: FontWeight.w600, color: Color(0xFF10B981)),
             ),
           ),
-          IconButton(icon: const Icon(Icons.search), onPressed: () {}),
         ],
       ),
       body: meetingsAsync.when(

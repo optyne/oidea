@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/network/api_client.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../shared/widgets/common_widgets.dart';
 
 /// 頁面分享對話框：切換 visibility、繼承開關、維護成員與角色的 permission 清單。
 ///
@@ -355,14 +356,7 @@ class _PermissionTile extends StatelessWidget {
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: OideaSpace.space1, vertical: OideaSpace.space05),
-      leading: CircleAvatar(
-        backgroundImage: user?['avatarUrl'] != null && (user?['avatarUrl'] as String).isNotEmpty
-            ? NetworkImage(user!['avatarUrl'] as String)
-            : null,
-        child: user?['avatarUrl'] == null || (user?['avatarUrl'] as String).isEmpty
-            ? Text(_initials(title))
-            : null,
-      ),
+      leading: UserAvatar(name: title, avatarUrl: user?['avatarUrl'] as String?),
       title: Text(title),
       subtitle: Text('$subtitle · ${_accessLabel(access)}'),
       trailing: onRemove == null
@@ -373,12 +367,6 @@ class _PermissionTile extends StatelessWidget {
               icon: const Icon(Icons.close),
             ),
     );
-  }
-
-  String _initials(String name) {
-    final trimmed = name.trim();
-    if (trimmed.isEmpty) return '?';
-    return trimmed.characters.take(1).toString().toUpperCase();
   }
 
   static String? _roleLabel(String? role) {

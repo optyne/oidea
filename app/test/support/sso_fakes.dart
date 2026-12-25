@@ -75,9 +75,18 @@ class FakeSocketService extends SocketService {
 
   int connects = 0;
 
+  /// 送給後端的「輸入中」，例如 `typing c1`、`stopTyping c1`。
+  final List<String> sent = [];
+
   @override
   void connect() => connects++;
 
   @override
   void disconnect() {}
+
+  @override
+  void startTyping(String channelId) => sent.add('typing $channelId');
+
+  @override
+  void stopTyping(String channelId) => sent.add('stopTyping $channelId');
 }
