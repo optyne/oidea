@@ -79,6 +79,9 @@ class FakeChatServer extends Fake implements ApiClient {
   void failNext(String method, [Object? error]) =>
       _failures.putIfAbsent(method, () => []).add(error ?? offlineError());
 
+  /// 一直回 503 的接口，拿掉才恢復。
+  final Set<String> broken = {};
+
   int count(String prefix) => calls.where((c) => c == prefix || c.startsWith('$prefix ')).length;
 
   void push(String event, Map<String, dynamic> data) {
@@ -254,7 +257,9 @@ class FakeChatServer extends Fake implements ApiClient {
   /// 當下算好結果，扣住的是送達時間；資料經過一次編碼，跟真的網路一樣不共用物件。
   Future<T> _reply<T>(String method, String detail, T Function() handle) async {
     calls.add(detail.isEmpty ? method : '$method $detail');
-    final failure = _failures[method]?.isNotEmpty ?? false ? _failures[method]!.removeAt(0) : null;
+    final failure = broken.contains(method)
+        ? httpError(503)
+        : (_failures[method]?.isNotEmpty ?? false ? _failures[method]!.removeAt(0) : null);
     Object? result;
     Object? error = failure;
     if (failure == null) {
@@ -564,6 +569,9 @@ class FakeChatServer extends Fake implements ApiClient {
         return {'broadcastId': 'b1', 'messages': sent.map(dto).toList()};
       });
 
+  /// 我在工作空間裡的角色。
+  String myRole = 'owner';
+
   @override
   Future<List<dynamic>> getWorkspaceMembers(String workspaceId) => _reply(
         'getWorkspaceMembers',
@@ -573,7 +581,7 @@ class FakeChatServer extends Fake implements ApiClient {
             {
               'workspaceId': workspaceId,
               'userId': u['id'],
-              'role': u['id'] == meId ? 'owner' : 'member',
+              'role': u['id'] == meId ? myRole : 'member',
               'joinedAt': now.toIso8601String(),
               'online': online.contains(u['id']),
               'user': {...u, 'email': '${u['username']}@example.com'},
@@ -615,7 +623,53 @@ class FakeChatServer extends Fake implements ApiClient {
   }
 
   @override
-  Future<void> deleteFile(String id) => _reply<Object?>('deleteFile', id, () => null);
+  Future<void> deleteFile(String id) => _reply<Object?>('deleteFile', id, () {
+        library.removeWhere((f) => f['id'] == id);
+        return null;
+      });
+
+  /// 檔案庫：規格的 FileDto，加上 `uploader` 與 `channel`。
+  final List<Map<String, dynamic>> library = [];
+
+  Map<String, dynamic> addFile(String id, String name, String type, {String from = mingId, String? channelId}) {
+    final file = {
+      'id': id,
+      'fileName': name,
+      'fileType': type,
+      'fileSize': 2048,
+      'folderPath': null,
+      'channelId': channelId,
+      'uploaderId': from,
+      'createdAt': _tick(),
+      'url': '/files/$id/content?exp=4102444800&sig=abc',
+      'uploader': users[from],
+      'channel': channelId == null ? null : {'id': channelId, 'displayName': channels[channelId]!['name']},
+    };
+    library.insert(0, file);
+    return file;
+  }
+
+  @override
+  Future<Map<String, dynamic>> browseWorkspaceFiles(
+    String workspaceId, {
+    String type = 'all',
+    String search = '',
+    int limit = 50,
+    int offset = 0,
+    String? folderPath,
+  }) =>
+      _reply('browseWorkspaceFiles', '$type $search'.trim(), () {
+        final items = [
+          for (final f in library)
+            if ((type == 'all' || (f['fileType'] as String).startsWith('$type/')) &&
+                (f['fileName'] as String).contains(search))
+              f,
+        ];
+        return {'items': items, 'total': items.length, 'limit': limit, 'offset': offset};
+      });
+
+  @override
+  Future<List<dynamic>> listFileFolders(String workspaceId) => _reply('listFileFolders', '', () => <dynamic>[]);
 
   @override
   Future<List<dynamic>> getProjects(String workspaceId) => _reply(

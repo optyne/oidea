@@ -556,8 +556,8 @@ class _NoWorkspace extends ConsumerWidget {
     if (workspaces.isLoading || (workspaces.valueOrNull?.isNotEmpty ?? false)) return const LoadingWidget();
     return EmptyStateWidget(
       icon: Icons.apartment_outlined,
-      title: '還沒有加入工作空間',
-      subtitle: '請管理員把你加進來。如果已經加入了，重新整理再試一次。',
+      title: '找不到你的工作空間',
+      subtitle: '可能是連線不穩，重新整理再試一次。還是找不到的話，請管理員把你加進來。',
       action: FilledButton(
         onPressed: ref.read(authStateProvider.notifier).reloadWorkspaces,
         child: const Text('重新整理'),

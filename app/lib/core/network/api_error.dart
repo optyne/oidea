@@ -51,6 +51,13 @@ String apiErrorMessage(Object error, {String fallback = '發生錯誤，請稍�
   };
 }
 
+/// 連不上、逾時、太頻繁或後端正在更新：等一下再試就可能會好。
+bool isTemporary(Object error) {
+  if (error is! DioException) return false;
+  final status = error.response?.statusCode;
+  return status == null ? error.type != DioExceptionType.cancel : status == 429 || status >= 500;
+}
+
 /// 沒有權限或已經不存在：重試也沒有用。
 bool isGone(Object error) =>
     error is DioException && (error.response?.statusCode == 403 || error.response?.statusCode == 404);

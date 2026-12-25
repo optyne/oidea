@@ -123,8 +123,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
         }
       }
       if (ids.isEmpty) {
+        // 可能只是這次沒抓到，上次選的先留著，按「重新整理」時還用得到。
         _ref.read(currentWorkspaceIdProvider.notifier).state = null;
-        await WorkspaceStorage.write(null);
         return;
       }
       final saved = await WorkspaceStorage.read();
@@ -133,7 +133,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
       await WorkspaceStorage.write(pick);
     } catch (_) {
       _ref.read(currentWorkspaceIdProvider.notifier).state = null;
-      await WorkspaceStorage.write(null);
     }
   }
 
@@ -147,7 +146,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
       final user = await _getMeWhenReachable();
       if (user == null) return;
       state = state.copyWith(
-        isRestoring: false,
         isAuthenticated: true,
         userId: user['id'],
         email: user['email'],
@@ -155,6 +153,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
         avatarUrl: user['avatarUrl'],
       );
       _socket.connect();
+      // 工作空間也選好了才放行：有些頁面只在打開時讀一次目前的工作空間。
       await _bootstrapWorkspace();
     } catch (_) {
       // 讀不到憑證，當作沒有登入。
@@ -170,9 +169,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
       try {
         return await _api.getMe();
       } catch (e) {
-        final status = e is DioException ? e.response?.statusCode : 401;
         if (!mounted) return null;
-        if (const [400, 401, 403, 404].contains(status)) {
+        if (!isTemporary(e)) {
           state = state.copyWith(error: _sessionExpiredMessage);
           await _session.store.clear();
           return null;
