@@ -1,5 +1,13 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
+import { ChannelAccessService } from '../channels/channel-access.service';
 import { PrismaService } from '../common/prisma.service';
+import { channelDisplayName, channelLabelSelect } from '../files/channel-label';
+import { FilesService } from '../files/files.service';
+import { PageAccessService } from '../knowledge/page-access.service';
+import { cleanQuery, likeLiteral } from './like';
+
+/** 筆記頁的權限要一頁一頁算，最多看這麼多個標題符合的頁面。 */
+const MAX_PAGE_CANDIDATES = 200;
 
 /**
  * 工作空間全域搜尋：跨訊息 / 任務 / 筆記頁 / 檔案 做模糊比對。
@@ -8,10 +16,16 @@ import { PrismaService } from '../common/prisma.service';
  * 對 <100k 列的工作空間足夠快；超過規模後再補 `pg_trgm` 或 tsvector。
  *
  * Security: 所有查詢都強制 `workspaceId` 過濾，且呼叫端必須是該 workspace 的成員。
+ * 訊息、檔案、筆記頁再套用各自的權限（頻道、檔案、頁面分享），搜得到的就是打得開的。
  */
 @Injectable()
 export class SearchService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private channels: ChannelAccessService,
+    private files: FilesService,
+    private pages: PageAccessService,
+  ) {}
 
   private async assertMember(userId: string, workspaceId: string) {
     const m = await this.prisma.workspaceMember.findUnique({
@@ -27,7 +41,7 @@ export class SearchService {
     types: Set<string>,
     perTypeLimit = 5,
   ) {
-    const q = rawQuery.trim();
+    const q = cleanQuery(rawQuery);
     if (!q) return this.emptyResult(types);
     await this.assertMember(userId, workspaceId);
 
@@ -37,10 +51,10 @@ export class SearchService {
     const wantFiles = types.has('files');
 
     const [messages, tasks, pages, files] = await Promise.all([
-      wantMessages ? this.searchMessages(workspaceId, q, perTypeLimit) : Promise.resolve([]),
+      wantMessages ? this.searchMessages(userId, workspaceId, q, perTypeLimit) : Promise.resolve([]),
       wantTasks ? this.searchTasks(workspaceId, q, perTypeLimit) : Promise.resolve([]),
-      wantPages ? this.searchPages(workspaceId, q, perTypeLimit) : Promise.resolve([]),
-      wantFiles ? this.searchFiles(workspaceId, q, perTypeLimit) : Promise.resolve([]),
+      wantPages ? this.searchPages(userId, workspaceId, q, perTypeLimit) : Promise.resolve([]),
+      wantFiles ? this.files.searchByName(userId, workspaceId, q, perTypeLimit) : Promise.resolve([]),
     ]);
 
     return { query: q, messages, tasks, pages, files };
@@ -56,12 +70,13 @@ export class SearchService {
     };
   }
 
-  private async searchMessages(workspaceId: string, q: string, limit: number) {
+  /** 只看得到自己讀得到的頻道。討論串回覆自己就是一則訊息，主訊息刪掉了照樣找得到。 */
+  private async searchMessages(userId: string, workspaceId: string, q: string, limit: number) {
     const rows = await this.prisma.message.findMany({
       where: {
         deletedAt: null,
-        content: { contains: q, mode: 'insensitive' },
-        channel: { workspaceId, deletedAt: null },
+        content: { contains: likeLiteral(q), mode: 'insensitive' },
+        channel: { workspaceId, ...this.channels.readableWhere(userId) },
       },
       orderBy: { createdAt: 'desc' },
       take: limit,
@@ -70,15 +85,18 @@ export class SearchService {
         content: true,
         createdAt: true,
         channelId: true,
+        parentId: true,
         senderId: true,
-        channel: { select: { name: true } },
+        channel: { select: channelLabelSelect(userId) },
         sender: { select: { displayName: true, avatarUrl: true } },
       },
     });
     return rows.map((r) => ({
       id: r.id,
       channelId: r.channelId,
-      channelName: r.channel.name,
+      channelName: channelDisplayName(r.channel),
+      channelType: r.channel.type,
+      parentId: r.parentId,
       senderName: r.sender.displayName,
       senderAvatar: r.sender.avatarUrl,
       snippet: this.snippetAround(r.content ?? '', q),
@@ -92,8 +110,8 @@ export class SearchService {
         deletedAt: null,
         project: { workspaceId, deletedAt: null },
         OR: [
-          { title: { contains: q, mode: 'insensitive' } },
-          { description: { contains: q, mode: 'insensitive' } },
+          { title: { contains: likeLiteral(q), mode: 'insensitive' } },
+          { description: { contains: likeLiteral(q), mode: 'insensitive' } },
         ],
       },
       orderBy: { updatedAt: 'desc' },
@@ -117,38 +135,25 @@ export class SearchService {
     }));
   }
 
-  private async searchPages(workspaceId: string, q: string, limit: number) {
-    const rows = await this.prisma.knowledgePage.findMany({
+  /** 沒有權限的頁面連標題都不能出現（規則在 PageAccessService，跟打開頁面時同一套）。 */
+  private async searchPages(userId: string, workspaceId: string, q: string, limit: number) {
+    const candidates = await this.prisma.knowledgePage.findMany({
       where: {
         workspaceId,
         archived: false,
-        title: { contains: q, mode: 'insensitive' },
+        deletedAt: null,
+        title: { contains: likeLiteral(q), mode: 'insensitive' },
       },
       orderBy: { updatedAt: 'desc' },
-      take: limit,
+      take: MAX_PAGE_CANDIDATES,
       select: { id: true, title: true, icon: true, parentId: true, kind: true },
     });
-    return rows;
-  }
-
-  private async searchFiles(workspaceId: string, q: string, limit: number) {
-    const rows = await this.prisma.file.findMany({
-      where: {
-        workspaceId,
-        deletedAt: null,
-        fileName: { contains: q, mode: 'insensitive' },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: limit,
-      select: {
-        id: true,
-        fileName: true,
-        fileType: true,
-        fileSize: true,
-        url: true,
-      },
-    });
-    return rows;
+    const found: typeof candidates = [];
+    for (const page of candidates) {
+      if (found.length >= limit) break;
+      if (await this.pages.resolve(userId, page.id)) found.push(page);
+    }
+    return found;
   }
 
   /**
