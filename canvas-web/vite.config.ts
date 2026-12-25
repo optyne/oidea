@@ -84,9 +84,22 @@ function completeChinese(): Plugin {
   };
 }
 
+/**
+ * 本機開發時的同網域：`/canvas/` 由這裡提供，其他路徑全部轉給 Flutter web 的開發伺服器，
+ * 所以瀏覽器開這個伺服器的網址就等於正式環境的 nginx（Flutter 在 `/`、畫布在 `/canvas/`）。
+ * 用法見 README.md。
+ */
+const APP_ORIGIN = process.env.OIDEA_APP_ORIGIN ?? 'http://localhost:8081';
+const DEV_SERVER = {
+  port: Number(process.env.OIDEA_CANVAS_PORT) || 8080,
+  proxy: { '^/(?!canvas(/|$))': { target: APP_ORIGIN, changeOrigin: true, ws: true } },
+};
+
 export default defineConfig({
   plugins: [react(), selfHostedFonts(), completeChinese()],
   base: BASE,
+  server: DEV_SERVER,
+  preview: DEV_SERVER,
   test: {
     environment: 'jsdom',
     setupFiles: ['src/testing/setup.ts'],

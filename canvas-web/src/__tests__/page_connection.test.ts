@@ -71,16 +71,26 @@ describe('PageConnection（即時連線）', () => {
 
   it('token 到期被斷線 → 跟宿主要新的 token 重連，中間畫的補送，之後繼續存', async () => {
     const hostTokens = ['token-1', 'token-2'];
-    const token = vi.fn(async () => hostTokens[Math.min(token.mock.calls.length, 2) - 1]);
+    // 重連是馬上的（斷線只有幾毫秒），所以讓宿主晚一點才給新的 token，才畫得到「中間」
+    let giveNewToken = () => {};
+    const waiting = new Promise<void>((resolve) => (giveNewToken = resolve));
+    const token = vi.fn(async () => {
+      const call = Math.min(token.mock.calls.length, 2);
+      if (call === 2) await waiting;
+      return hostTokens[call - 1];
+    });
     const a = await online(open({ token }));
     const b = await online(open());
     a.canvas.draw(rect('before'));
     await eventually(() => expect(b.canvas.visible()).toEqual(['before']));
 
     backend.expire('token-2');
-    await eventually(() => expect(a.state.online).toBe(false));
+    await eventually(() => expect(token).toHaveBeenCalledTimes(2)); // 已經在重連，等宿主的 token
+    expect(a.state.online).toBe(false);
     a.canvas.draw(rect('while-reconnecting'));
+    giveNewToken();
     await online(a);
+    expect(a.history).toEqual([true, false, true]);
     expect(token).toHaveBeenCalledTimes(2);
     expect(backend.seenTokens).toEqual(['token-1', 'token-1', 'token-2', 'token-2']); // 兩個人各連兩次
     a.canvas.draw(rect('after'));
