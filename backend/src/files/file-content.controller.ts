@@ -85,14 +85,12 @@ export class FileContentController {
       res.end();
       return;
     }
-    try {
-      // 任一邊中斷，pipeline 都會把另一邊關掉：客戶端斷線時不會漏掉串流，儲存端壞掉時客戶端看得出沒傳完
-      await pipeline(object.stream, res);
-    } catch (err) {
-      // 關分頁、取消下載、影片跳著看都會走到這裡，不是錯誤；標頭已經送出，也不能再回錯誤內容
-      if ((err as NodeJS.ErrnoException).code !== 'ERR_STREAM_PREMATURE_CLOSE') {
-        this.logger.warn(`檔案 ${id} 傳到一半中斷：${(err as Error).message}`);
-      }
-    }
+    // 只有儲存端先壞掉才要記。客戶端先離開（關分頁、取消下載、影片跳著看）時，關掉儲存端的串流一樣會丟錯，那是正常的
+    object.stream.once('error', (err) => {
+      if (!res.destroyed) this.logger.warn(`檔案 ${id} 傳到一半中斷：${err.message}`);
+    });
+    // 任一邊中斷，pipeline 都會把另一邊關掉：客戶端斷線時不會漏掉串流，儲存端壞掉時客戶端看得出沒傳完。
+    // 標頭已經送出，不能再回錯誤內容，所以不往上丟
+    await pipeline(object.stream, res).catch(() => undefined);
   }
 }

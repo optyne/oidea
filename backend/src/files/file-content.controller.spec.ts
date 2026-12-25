@@ -1,7 +1,10 @@
-import { get as httpGet } from 'http';
-import { Readable } from 'stream';
+import { createServer, get as httpGet } from 'http';
+import type { AddressInfo } from 'net';
+import { pipeline, Readable } from 'stream';
+import { Logger } from '@nestjs/common';
 import { AllExceptionsFilter } from '../common/http-exception.filter';
 import { filePathOf } from '../storage/file-presenter';
+import type { StoredObject } from '../storage/storage.service';
 import { UrlSigner } from '../storage/url-signer';
 import { FilesModule } from './files.module';
 import { fileNameOf, FilesApp, startFilesApp } from './testing/files-app';
@@ -209,18 +212,33 @@ describe('GET /files/:id/content', () => {
       for (let i = 0; i < 200 && !condition(); i++) await new Promise((r) => setTimeout(r, 10));
       return condition();
     };
-    /** 一直有資料、不會結束的串流。 */
-    const endless = () =>
-      new Readable({
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    /** 假的物件儲存伺服器，內容一直有、不會結束。跟真的一樣是 HTTP：回應中途被關掉時，它自己也會丟 `aborted`。 */
+    const source = createServer((_req, res) => {
+      const endless = new Readable({
         read() {
           setTimeout(() => this.push(Buffer.alloc(16 * 1024)), 1);
         },
       });
-    const object = (stream: Readable) => ({ stream, size: 1024 ** 3, contentType: 'x' });
+      pipeline(endless, res, () => undefined);
+    });
+    const openObject = () =>
+      new Promise<StoredObject>((resolve) =>
+        httpGet({ host: '127.0.0.1', port: (source.address() as AddressInfo).port }, (stream) =>
+          resolve({ stream, size: 1024 ** 3, contentType: 'x' }),
+        ),
+      );
     const open = (path: string) => httpGet({ host: '127.0.0.1', port: app.port, path: `/api${path}` });
     let filter: jest.SpyInstance;
+    let warn: jest.SpyInstance;
+    beforeAll(() => new Promise<void>((resolve) => source.listen(0, '127.0.0.1', resolve)));
+    afterAll(() => {
+      source.closeAllConnections();
+      source.close();
+    });
     beforeEach(() => {
       filter = jest.spyOn(AllExceptionsFilter.prototype, 'catch');
+      warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     });
     // 斷線之後後端照常服務，也沒有錯誤跑到「標頭已經送出」的錯誤處理
     afterEach(async () => {
@@ -229,48 +247,53 @@ describe('GET /files/:id/content', () => {
       expect((await app.call(null, 'GET', addFile('after')))?.status).toBe(200);
     });
 
-    it('客戶端下載到一半關掉：物件儲存的串流跟著關', async () => {
-      const stream = endless();
-      jest.spyOn(app.storage, 'get').mockResolvedValue(object(stream));
+    it('客戶端下載到一半關掉：物件儲存的串流跟著關，不當成錯誤記下來', async () => {
+      const object = await openObject();
+      jest.spyOn(app.storage, 'get').mockResolvedValue(object);
       const req = open(addFile('abort'));
       req.on('error', () => undefined);
       await new Promise<void>((resolve) => req.on('response', (res) => res.once('data', () => resolve())));
-      expect(stream.destroyed).toBe(false);
+      expect(object.stream.destroyed).toBe(false);
       req.destroy();
-      expect(await until(() => stream.destroyed)).toBe(true);
+      expect(await until(() => object.stream.closed)).toBe(true);
+      await wait(50);
+      expect(warn).not.toHaveBeenCalled();
     });
 
-    it('客戶端在等物件儲存回應時就關掉：拿到的串流也要關', async () => {
-      const stream = endless();
+    it('客戶端在等物件儲存回應時就關掉：拿到的串流也要關，不當成錯誤記下來', async () => {
+      const object = await openObject();
       let answer!: () => void;
       const asked = new Promise<void>((asked) => {
         jest.spyOn(app.storage, 'get').mockImplementation(() => {
           asked();
-          return new Promise((resolve) => (answer = () => resolve(object(stream))));
+          return new Promise((resolve) => (answer = () => resolve(object)));
         });
       });
       const req = open(addFile('abort-early'));
       req.on('error', () => undefined);
       await asked;
       req.destroy();
-      await new Promise((r) => setTimeout(r, 50));
+      await wait(50);
       answer();
-      expect(await until(() => stream.destroyed)).toBe(true);
+      expect(await until(() => object.stream.closed)).toBe(true);
+      await wait(50);
+      expect(warn).not.toHaveBeenCalled();
     });
 
-    it('物件儲存傳到一半壞掉：客戶端看得出沒傳完，不會拿到「成功」的半個檔', async () => {
-      const stream = endless();
-      jest.spyOn(app.storage, 'get').mockResolvedValue(object(stream));
+    it('物件儲存傳到一半壞掉：客戶端看得出沒傳完，不會拿到「成功」的半個檔；後端記一筆', async () => {
+      jest.spyOn(app.storage, 'get').mockResolvedValue(await openObject());
       const req = open(addFile('broken'));
       const outcome = new Promise<string>((resolve) => {
         req.on('error', () => resolve('error'));
         req.on('response', (res) => {
-          res.once('data', () => stream.destroy(new Error('storage went away')));
+          res.once('data', () => source.closeAllConnections());
           res.on('error', () => resolve('error'));
           res.on('end', () => resolve('end'));
         });
       });
       expect(await outcome).toBe('error');
+      expect(await until(() => warn.mock.calls.length > 0)).toBe(true);
+      expect(warn).toHaveBeenCalledTimes(1);
     });
   });
 });
