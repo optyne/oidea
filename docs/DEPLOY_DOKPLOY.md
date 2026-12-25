@@ -117,7 +117,10 @@ APP_MOBILE_CALLBACK_URL=oidea://auth
   - **前後端要一起上線**：即時事件與檔案網址的格式都換了，舊的網頁配新的後端會收不到訊息、開不了圖。
   - **後端只能跑一個**（replicas 維持 1）：誰在線上、編輯中的白板都放在這個程序的記憶體裡，開兩個會各看各的。
   - `FILE_MAX_SIZE_MB`：單一檔案上限，不設是 50。前面有 Cloudflare 時，免費方案單次上傳最多 100 MB。
-  - 檔案下載網址用 `JWT_SECRET` 簽章，6～12 小時後過期；畫面重新整理就會拿到新的。換掉 `JWT_SECRET` 時舊網址立刻失效。
+  - App 選檔時用的上限來自 `GET /api/auth/config` 的 `maxUploadBytes`（就是 `FILE_MAX_SIZE_MB` 換成 bytes），所以只要改後端這個值、重新部署後端就好，App 不用重 build。App 還沒拿到這個值（或拿不到）時先用 50 MB 擋。
+  - 檔案下載網址與白板縮圖網址用 `JWT_SECRET` 衍生的金鑰簽章（`backend/src/storage/url-signer.ts`），6～12 小時後過期；畫面重新整理就會拿到新的。換掉 `JWT_SECRET` 時舊網址立刻失效（大家也要重新登入）。
+  - `CORS_ORIGIN` 同時管 REST、聊天的 socket 與白板的 socket（`/whiteboard`）。白板畫布放在 Flutter Web 同一個網域的 `/canvas/`，所以填 Flutter Web 的網域就夠了；不設是允許任何來源，正式環境要設。
+  - 上傳到頻道、但超過 24 小時都沒有跟著訊息送出的附件，後端每小時會自動刪掉（檔案列與物件一起），不用另外排程。
   - 「全公司」頻道不用手動建，第一個人打開聊天時自動出現，每個人自動加入。
 - `CORS_ORIGIN` 是逗號分隔的白名單，讓你的 Flutter Web / 其他前端可以打 API（SSO 的 `POST /api/auth/oidc/exchange` 也需要；Authentik 網域不用加）
 
@@ -125,7 +128,7 @@ APP_MOBILE_CALLBACK_URL=oidea://auth
 
 - `AUTH_PASSWORD_LOGIN_ENABLED`：帳密登入／註冊開關。**不設時 fail closed：有設 `OIDC_ISSUER` 或 `NODE_ENV=production` 就是 false**，兩個都沒有（本機開發）才是 true。backend 的 Dockerfile 在 runtime stage 設了 `ENV NODE_ENV=production`，所以正式映像就算漏設變數也是關的。關閉時 `POST /api/auth/register`、`POST /api/auth/login` 回 404（下面的緊急登入例外）。接受 `true/false/1/0/yes/no/on/off`，無法辨識的值當 false。
 - `OIDC_ISSUER`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`、`OIDC_REDIRECT_URI`、`APP_WEB_CALLBACK_URL`、`APP_MOBILE_CALLBACK_URL`：Authentik 單一登入（OIDC 流程使用）。`OIDC_CLIENT_SECRET` 只放後端。`OIDC_ISSUER` 有值時 `GET /api/auth/config` 回 `sso: true`。
-- `GET /api/auth/config`（公開）回 `{ "sso": <OIDC_ISSUER 有設>, "passwordLogin": <帳密登入開著>, "breakGlass": <緊急登入開著：有設 BREAK_GLASS_OWNER_EMAILS 而且帳密登入關著>, "endSessionUrl": <Authentik 的 end-session URL 或 null> }`，Flutter 登入頁用它決定要顯示哪些按鈕（`breakGlass` 為 true 時顯示「管理者緊急登入」），Web 登出時導到 `endSessionUrl`。不含任何秘密值，也不透露緊急登入名單上是誰。
+- `GET /api/auth/config`（公開）回 `{ "sso": <OIDC_ISSUER 有設>, "passwordLogin": <帳密登入開著>, "breakGlass": <緊急登入開著：有設 BREAK_GLASS_OWNER_EMAILS 而且帳密登入關著>, "endSessionUrl": <Authentik 的 end-session URL 或 null>, "maxUploadBytes": <單檔上傳上限，bytes> }`，Flutter 登入頁用它決定要顯示哪些按鈕（`breakGlass` 為 true 時顯示「管理者緊急登入」），Web 登出時導到 `endSessionUrl`。不含任何秘密值，也不透露緊急登入名單上是誰。
 - `NODE_ENV=production` 時 `OIDC_REDIRECT_URI`、`APP_WEB_CALLBACK_URL` 必須是 `https://`，`APP_MOBILE_CALLBACK_URL` 必須是自訂 scheme（不能是 http(s)，因為行動版的 ticket 放在 query）。不符合時 SSO 回 503，log 寫出變數名稱。
 - `COMPANY_TIMEZONE`：判斷「哪一天」用的時區，預設 `Asia/Taipei`（H4 起使用）。
 
@@ -309,7 +312,18 @@ API_URL=https://api.oidea.example.com
 WS_URL=https://api.oidea.example.com
 ```
 
-開會功能預設藏起來；要打開時再加一行 `FEATURE_MEETINGS=true`。
+`app/Dockerfile` 認得的 build arg 就這四個：
+
+| Build arg | 說明 |
+|---|---|
+| `API_URL` | 後端網址。結尾有沒有 `/api` 都可以，App 會自己補 |
+| `WS_URL` | socket 的網址（不含 `/api`） |
+| `FEATURE_MEETINGS` | 開會功能。預設 `false`：側欄、手機導覽、路由、登入頁文案都看不到；要打開時填 `true` |
+| `WEB_BASE_URL` | 網頁版自己的網址（例：`https://app.oidea.example.com`），「成員與權限」產生的邀請連結用它。可以不填：網頁版會改用瀏覽器現在開著的網址 |
+
+- 網頁版**不用**設 `CANVAS_URL`：畫布固定用同一個網域的 `/canvas/`，映像檔裡已經放好了；網頁版的 `WEB_BASE_URL` 只影響邀請連結，不影響畫布。`CANVAS_URL` 是給手機與桌面版用的，見第 6 節。
+- Flutter 的版本寫在 `app/Dockerfile`（`ghcr.io/cirruslabs/flutter:<版本>`），要跟 `.github/workflows/ci.yml` 的 `flutter-version` 一樣，升版時兩邊一起改。
+- 邀請連結長得像 `https://app.oidea.example.com/#/invite/<token>`（公司工作空間本來就不能邀請，只影響其他工作空間）。網頁版有填 `WEB_BASE_URL` 就用它，沒填用瀏覽器現在的網址；手機與桌面版沒有設定網頁版網址時不會產生邀請連結，只顯示「尚未設定網頁版網址」（見第 6 節）。
 
 ⚠️ **build-time 決定，之後不能在 runtime 改**。換 API 網域 → 得重 build。
 
@@ -340,8 +354,21 @@ cd app
 flutter build apk --release \
   --dart-define=API_URL=https://api.oidea.example.com/api \
   --dart-define=WS_URL=https://api.oidea.example.com \
+  --dart-define=WEB_BASE_URL=https://app.oidea.example.com \
   --dart-define=CANVAS_URL=https://app.oidea.example.com/canvas/
 ```
+
+白板在手機、桌面版**一定要設網址**，程式裡沒有預設的主機（畫布會拿到登入的 token，不能在沒設定時連到別的地方）：
+
+| dart-define | 說明 |
+|---|---|
+| `CANVAS_URL` | 畫布的完整網址（`https://<網頁版網域>/canvas/`）。Android、iOS 的內嵌瀏覽器載入它 |
+| `WEB_BASE_URL` | 網頁版的網址。沒設 `CANVAS_URL` 時，畫布用它底下的 `/canvas/`；Windows／macOS／Linux 版的「在瀏覽器開啟」也是開它（沒設時改用 `CANVAS_URL` 的上一層）；邀請連結也用它（同樣可以從 `CANVAS_URL` 的上一層推出來，都沒有就不產生邀請連結） |
+| `FEATURE_MEETINGS` | 同網頁版，預設關 |
+
+- 兩個擇一就能開白板，只接受完整的 `http(s)://` 網址。兩個都沒設時，手機版的白板頁顯示「尚未設定白板網址，無法開啟白板」，桌面版顯示「尚未設定網頁版網址」、沒有「在瀏覽器開啟」的按鈕。
+- iOS（`flutter build ipa`）與桌面版用同一組 `--dart-define`。
+- 網頁版不看這兩個值來決定畫布位置（固定同網域 `/canvas/`）。
 
 ## 常見問題
 

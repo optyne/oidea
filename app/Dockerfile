@@ -9,8 +9,9 @@ COPY canvas-web .
 RUN npm run build
 
 # ───────────────── Builder：Flutter Web ─────────────────
-# 用官方 cirruslabs image（內含 Flutter SDK + Dart）；tag 跟本機一致
-FROM ghcr.io/cirruslabs/flutter:3.41.6 AS builder
+# 用官方 cirruslabs image（內含 Flutter SDK + Dart）。
+# 版本要跟 .github/workflows/ci.yml 的 flutter-version 一樣：CI 分析、測試過的版本才是出貨的版本。
+FROM ghcr.io/cirruslabs/flutter:3.41.2 AS builder
 
 WORKDIR /app
 
@@ -26,11 +27,15 @@ ARG API_URL=""
 ARG WS_URL=""
 # 開會功能目前不用，預設藏起來；要打開就填 true
 ARG FEATURE_MEETINGS="false"
+# 網頁版自己的網址（例：https://app.oidea.example.com），邀請連結用它。
+# 不填也可以：網頁版會用瀏覽器現在開著的網址。
+ARG WEB_BASE_URL=""
 
 RUN flutter build web --release \
     --dart-define=API_URL=${API_URL} \
     --dart-define=WS_URL=${WS_URL} \
-    --dart-define=FEATURE_MEETINGS=${FEATURE_MEETINGS}
+    --dart-define=FEATURE_MEETINGS=${FEATURE_MEETINGS} \
+    --dart-define=WEB_BASE_URL=${WEB_BASE_URL}
 
 # ───────────────── Runtime：nginx alpine ─────────────────
 FROM nginx:1.27-alpine AS production
