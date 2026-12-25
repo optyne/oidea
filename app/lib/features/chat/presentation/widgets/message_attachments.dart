@@ -216,10 +216,13 @@ class CardFrame extends StatelessWidget {
 
 /// 貼到頻道的白板。
 class WhiteboardCard extends StatelessWidget {
-  const WhiteboardCard({super.key, required this.whiteboardId, required this.title});
+  const WhiteboardCard({super.key, required this.whiteboardId, required this.title, this.deleted = false});
 
   final String whiteboardId;
   final String title;
+
+  /// 白板已經被刪掉：卡片留著，但不能再開。
+  final bool deleted;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -229,20 +232,20 @@ class WhiteboardCard extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: OideaSpace.space3, vertical: OideaSpace.space25),
             child: Row(
               children: [
-                const Icon(Icons.draw_outlined, color: OideaTokens.accent, size: 26),
+                Icon(Icons.draw_outlined, color: deleted ? context.mutedText : OideaTokens.accent, size: 26),
                 const SizedBox(width: OideaSpace.space25),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: OideaType.label),
-                      Text('白板', style: OideaType.caption.copyWith(color: context.mutedText)),
+                      Text(deleted ? '白板已刪除' : '白板', style: OideaType.caption.copyWith(color: context.mutedText)),
                     ],
                   ),
                 ),
                 const SizedBox(width: OideaSpace.space2),
                 TextButton(
-                  onPressed: () => context.go('/whiteboard/canvas/$whiteboardId'),
+                  onPressed: deleted ? null : () => context.go('/whiteboard/canvas/$whiteboardId'),
                   child: const Text('開啟白板'),
                 ),
               ],

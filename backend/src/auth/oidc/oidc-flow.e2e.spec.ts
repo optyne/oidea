@@ -131,7 +131,7 @@ describe('SSO（OIDC）登入流程 — 端到端', () => {
 
     it('GET /auth/config 帶 IdP 的 end_session_endpoint', async () => {
       const body = await (await h.get('/auth/config')).json();
-      expect(body).toEqual({ sso: true, passwordLogin: false, breakGlass: false, endSessionUrl: idp.endSessionEndpoint });
+      expect(body).toEqual({ sso: true, passwordLogin: false, breakGlass: false, endSessionUrl: idp.endSessionEndpoint, maxUploadBytes: 52428800 });
     });
 
     it('IdP 掛掉時 GET /auth/config 照常回應，endSessionUrl=null', async () => {
@@ -139,7 +139,7 @@ describe('SSO（OIDC）登入流程 — 端到端', () => {
       const res = await h.get('/auth/config');
       expect(res.status).toBe(200);
       // 有 OIDC_ISSUER、沒明確開啟 → 帳密登入預設關（review S4）
-      expect(await res.json()).toEqual({ sso: true, passwordLogin: false, breakGlass: false, endSessionUrl: null });
+      expect(await res.json()).toEqual({ sso: true, passwordLogin: false, breakGlass: false, endSessionUrl: null, maxUploadBytes: 52428800 });
     });
   });
 
@@ -416,7 +416,7 @@ describe('SSO 沒開或設定不完整', () => {
       expect((await h.get('/auth/oidc/callback?code=x&state=y')).status).toBe(404);
       expect((await h.post('/auth/oidc/exchange', { ticket: 'a'.repeat(43), app_verifier: 'b'.repeat(43) })).status).toBe(404);
       const cfg = await (await h.get('/auth/config')).json();
-      expect(cfg).toEqual({ sso: false, passwordLogin: true, breakGlass: false, endSessionUrl: null });
+      expect(cfg).toEqual({ sso: false, passwordLogin: true, breakGlass: false, endSessionUrl: null, maxUploadBytes: 52428800 });
       expect(idp.discoveryHits).toBe(0);
     } finally {
       await h.close();

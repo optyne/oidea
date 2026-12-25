@@ -75,6 +75,8 @@ export class AiService implements OnModuleInit {
   async handleAiMention(params: {
     messageId: string;
     channelId: string;
+    /** 觸發的訊息是討論串裡的回覆時，那個討論串的主訊息；AI 也回在同一個討論串裡。 */
+    parentId?: string | null;
     content: string | null | undefined;
     actorId: string;
   }) {
@@ -82,6 +84,7 @@ export class AiService implements OnModuleInit {
     if (!params.content) return;
     if (!this.mentionRegex.test(params.content)) return;
     if (params.actorId === this.botUserId) return; // 防自回
+    const parentId = params.parentId ?? null;
 
     // Rate-limit per actor per hour（單 key 放 Redis，INCR + EXPIRE）
     const rlKey = `ai:rl:${params.actorId}:${new Date().toISOString().slice(0, 13)}`; // yyyy-mm-ddThh
@@ -93,6 +96,7 @@ export class AiService implements OnModuleInit {
         await this.postBotMessage(
           params.channelId,
           `⚠️ 你這小時已經 @ai ${this.rateLimit} 次了，先休息一下再問吧～`,
+          parentId,
         );
         return;
       }
@@ -102,13 +106,14 @@ export class AiService implements OnModuleInit {
     }
 
     try {
-      const reply = await this.generateReply(params.channelId, params.messageId, params.content);
-      await this.postBotMessage(params.channelId, reply);
+      const reply = await this.generateReply(params.channelId, parentId);
+      await this.postBotMessage(params.channelId, reply, parentId);
     } catch (err) {
       this.logger.error(`AI reply failed: ${(err as Error).message}`);
       await this.postBotMessage(
         params.channelId,
         `⚠️ 抱歉，我回覆失敗了。（${(err as Error).message.slice(0, 120)}）`,
+        parentId,
       ).catch(() => {});
     }
   }
@@ -134,17 +139,21 @@ export class AiService implements OnModuleInit {
     return bot.id;
   }
 
-  private async generateReply(channelId: string, triggeringMessageId: string, content: string): Promise<string> {
+  private async generateReply(channelId: string, parentId: string | null): Promise<string> {
     // 撈最近 10 則訊息（含觸發訊息）當 context；依時間升序。
+    // 在討論串裡問的，context 就是那個討論串：主訊息加上最近的回覆，不是頻道的主訊息。
+    const include = { sender: { select: { id: true, displayName: true, username: true } } };
     const recent = await this.prisma.message.findMany({
-      where: { channelId, deletedAt: null, parentId: null },
-      orderBy: { createdAt: 'desc' },
-      take: 10,
-      include: {
-        sender: { select: { id: true, displayName: true, username: true } },
-      },
+      where: { channelId, deletedAt: null, parentId },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: parentId ? 9 : 10,
+      include,
     });
     const ordered = recent.reverse();
+    if (parentId) {
+      const parent = await this.prisma.message.findFirst({ where: { id: parentId, channelId, deletedAt: null }, include });
+      if (parent) ordered.unshift(parent);
+    }
 
     const messages = AiService.buildChatMessages(ordered, this.botUserId!);
 
@@ -188,11 +197,11 @@ export class AiService implements OnModuleInit {
     return messages;
   }
 
-  private async postBotMessage(channelId: string, content: string) {
+  private async postBotMessage(channelId: string, content: string, parentId: string | null = null) {
     if (!this.botUserId) return;
 
     // 模型的回答可能超過一則訊息的上限；截短好過整則送不出去
     const text = Array.from(content).slice(0, MAX_CONTENT_LENGTH).join('');
-    await this.writer.sendAsAssistant(this.botUserId, channelId, text);
+    await this.writer.sendAsAssistant(this.botUserId, channelId, text, parentId);
   }
 }

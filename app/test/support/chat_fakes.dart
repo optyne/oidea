@@ -236,7 +236,8 @@ class FakeChatServer extends Fake implements ApiClient {
           : main
               .where((m) => m['senderId'] != meId && (lastRead == null || (m['createdAt'] as String).compareTo(lastRead) > 0))
               .length,
-      'mentionCount': isMember ? c['mentionCount'] : 0,
+      // 還沒加入的公開頻道也收得到提及。
+      'mentionCount': c['mentionCount'],
       '_count': {'members': members.length},
     };
   }
@@ -302,7 +303,11 @@ class FakeChatServer extends Fake implements ApiClient {
                 {
                   'id': m['id'],
                   'channelId': m['channelId'],
-                  'channelName': channels[m['channelId']]!['name'],
+                  // 私訊用對方的名字；沒有其他叫得出名字的人就是「私訊」。
+                  'channelName': switch (summary(m['channelId'] as String)['displayName']) {
+                    '' => '私訊',
+                    final name => name,
+                  },
                   'channelType': channels[m['channelId']]!['type'],
                   'parentId': m['parentId'],
                   'senderName': users[m['senderId']]!['displayName'],
@@ -323,7 +328,9 @@ class FakeChatServer extends Fake implements ApiClient {
         '',
         () => <dynamic>[
           for (final e in channels.entries)
-            if (e.value['type'] == 'public' || _members[e.key]!.contains(meId)) summary(e.key),
+            if (e.value['workspaceId'] == workspaceId &&
+                (e.value['type'] == 'public' || _members[e.key]!.contains(meId)))
+              summary(e.key),
         ],
       );
 
@@ -399,6 +406,7 @@ class FakeChatServer extends Fake implements ApiClient {
   Future<Map<String, dynamic>> removeChannelMember(String id, String userId) =>
       _reply('removeChannelMember', '$id $userId', () {
         _members[id]!.remove(userId);
+        // 一律回 ChannelDetail；移出的是自己時 isMember 是 false、myRole 是 null。
         return detail(id);
       });
 
@@ -621,6 +629,13 @@ class FakeChatServer extends Fake implements ApiClient {
     if (cancelToken == null) return reply;
     return Future.any([reply, cancelToken.whenCancel.then((e) => throw e)]);
   }
+
+  /// 單一檔案：每次都給一份還沒過期的簽章網址。
+  @override
+  Future<Map<String, dynamic>> getFile(String id) => _reply('getFile', id, () {
+        final file = library.firstWhere((f) => f['id'] == id, orElse: () => throw httpError(404, {'message': '檔案不存在'}));
+        return {...file, 'url': '/files/$id/content?exp=4102444800&sig=fresh'};
+      });
 
   @override
   Future<void> deleteFile(String id) => _reply<Object?>('deleteFile', id, () {

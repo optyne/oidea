@@ -189,13 +189,21 @@ void main() {
     });
   });
 
-  test('SocketService remembers joined boards for re-join', () {
-    final service = SocketService(tokenProvider: () async => 't', refreshToken: () async => 't');
-    service.joinBoard('b1');
-    service.joinBoard('b2');
-    service.leaveBoard('b1');
+  test('SocketService opens the chat connection only; /whiteboard belongs to the canvas', () {
+    final opened = <AuthedSocket>[];
+    final service = SocketService(
+      tokenProvider: () async => 't',
+      refreshToken: () async => 't',
+      openSocket: opened.add,
+    );
 
-    expect(service.joinedBoards, {'b2'});
+    service.connect();
+
+    expect(opened, hasLength(1));
+    expect(Uri.parse(opened.single.url).path, isEmpty);
+    expect(opened.single.events, SocketService.chatEvents);
+    expect(opened.single.events, isNot(contains('remoteUpdate')));
+    service.disconnect();
   });
 
   group('a chat tab stays open for days', () {

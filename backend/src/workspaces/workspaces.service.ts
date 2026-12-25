@@ -11,6 +11,7 @@ import { UpdateWorkspaceDto } from './dto/update-workspace.dto';
 import { COMPANY_REMOVE_FORBIDDEN, CompanyService } from '../company/company.service';
 import { LOCKED_TX_OPTIONS, lockUser } from '../common/identity-lock';
 import { ChannelAccessService } from '../channels/channel-access.service';
+import { ChannelDepartureService } from '../channels/channel-departure.service';
 import { PresenceService } from '../realtime/presence.service';
 import { RealtimeService } from '../realtime/realtime.service';
 
@@ -38,6 +39,7 @@ export class WorkspacesService {
     private channelAccess: ChannelAccessService,
     private realtime: RealtimeService,
     private presence: PresenceService,
+    private departures: ChannelDepartureService,
   ) {}
 
   async create(userId: string, dto: CreateWorkspaceDto) {
@@ -218,9 +220,17 @@ export class WorkspacesService {
       where: { workspaceId, deletedAt: null, members: { some: { userId: targetUserId } } },
       select: { id: true },
     });
-    const removed = await this.prisma.workspaceMember.delete({
-      where: { workspaceId_userId: { workspaceId, userId: targetUserId } },
-    });
+    // 他的 channel_members 列留著（重新邀請回來頻道還在），但頻道要當他已經離開來收拾：
+    // 沒有管理員就換人接手，私人頻道沒人了就刪除
+    const { removed, departure } = await this.prisma.$transaction(async (tx) => {
+      const removed = await tx.workspaceMember.delete({
+        where: { workspaceId_userId: { workspaceId, userId: targetUserId } },
+      });
+      const joined = await this.departures.channelsOf(tx, targetUserId, workspaceId);
+      return { removed, departure: await this.departures.tidy(tx, joined) };
+    }, LOCKED_TX_OPTIONS);
+    // 先告訴他被移出了（之後他就收不到這個工作空間的任何事件）
+    this.realtime.toUser(targetUserId, 'workspaceRemoved', { workspaceId });
     // 還開著的連線立刻收不到這個工作空間的任何事件
     this.realtime.evictFromWorkspace(
       targetUserId,
@@ -232,6 +242,8 @@ export class WorkspacesService {
     }
     // 上面的清單是刪除前查的；照刪除後的狀態再對一次，補上中間才加入的頻道
     await this.realtime.sync([targetUserId]);
+    // 留下來的人：人數少一個、誰接手管理
+    await this.departures.announce(departure);
     return removed;
   }
 

@@ -52,6 +52,28 @@ export class NotificationsService {
     }
   }
 
+  /**
+   * 通知被標成已讀或刪掉之後（已經 commit）：把最新的未讀數送給這些人的每個分頁。
+   * 跟 `deliver` 一樣，失敗只記 log；沒連線的人不必算。
+   */
+  async pushUnreadCount(userIds: Iterable<string>): Promise<void> {
+    const online = [...new Set(userIds)].filter((userId) => this.realtime.isConnected(userId));
+    if (online.length === 0) return;
+    try {
+      const counts = await this.prisma.notification.groupBy({
+        by: ['userId'],
+        where: { userId: { in: online }, read: false },
+        _count: true,
+      });
+      const unread = new Map(counts.map((c) => [c.userId, c._count]));
+      for (const userId of online) {
+        this.realtime.toUser(userId, 'notificationsChanged', { unreadCount: unread.get(userId) ?? 0 });
+      }
+    } catch (err) {
+      this.logger.warn(`unread count push failed: ${(err as Error).message}`);
+    }
+  }
+
   async findByUser(userId: string, unreadOnly: boolean = false) {
     return this.prisma.notification.findMany({
       where: {
@@ -70,6 +92,7 @@ export class NotificationsService {
       data: { read: true },
     });
     if (!notification) throw new NotFoundException('通知不存在');
+    await this.pushUnreadCount([userId]);
     return notification;
   }
 
@@ -81,6 +104,7 @@ export class NotificationsService {
          WHERE "userId" = ${userId} AND NOT "read"
          ORDER BY "createdAt", "id"
            FOR UPDATE)`;
+    if (count > 0) await this.pushUnreadCount([userId]);
     return { count };
   }
 

@@ -1,5 +1,6 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { maxUploadMb } from './upload-limit';
 
 /**
  * 登入相關環境變數的唯一讀取點（spec §4.3、§4.5）。
@@ -91,7 +92,7 @@ export function readOidcEnv(read: EnvReader = processEnvReader): OidcEnv {
 
 /**
  * 給 GET /auth/config：登入方式的布林值，加上 IdP discovery 的 `end_session_endpoint`
- * （公開資訊；SSO 沒開或拿不到時 null）。不含任何秘密。
+ * （公開資訊；SSO 沒開或拿不到時 null）與單檔上傳上限。不含任何秘密。
  * `breakGlass`：緊急登入開著（有設 BREAK_GLASS_OWNER_EMAILS、而且一般帳密登入是關的）。只透露
  * 「現在是緊急狀態」，不透露名單上是誰；登入頁據此顯示「管理者緊急登入」（review S5）。
  */
@@ -100,6 +101,8 @@ export interface PublicAuthConfig {
   passwordLogin: boolean;
   breakGlass: boolean;
   endSessionUrl: string | null;
+  /** 單檔上傳上限（bytes）；App 選檔時就能先擋，不必等伺服器回 413。 */
+  maxUploadBytes: number;
 }
 
 /**
@@ -152,6 +155,7 @@ export class AuthConfig {
       passwordLogin: this.passwordLoginEnabled(),
       breakGlass: this.breakGlassActive(),
       endSessionUrl: sso ? endSessionUrl : null,
+      maxUploadBytes: maxUploadMb(this.read('FILE_MAX_SIZE_MB')) * 1024 * 1024,
     };
   }
 }

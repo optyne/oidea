@@ -135,7 +135,10 @@ class _PageCard extends ConsumerWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  BoardThumbnail(url: page['thumbnailUrl'] as String?),
+                  BoardThumbnail(
+                    url: page['thumbnailUrl'] as String?,
+                    onExpired: () => ref.invalidate(whiteboardPagesProvider(boardId)),
+                  ),
                   if (page['format'] == 'excalidraw')
                     Positioned(
                       top: OideaSpace.space1,

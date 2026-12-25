@@ -1,8 +1,23 @@
 import { randomUUID } from 'crypto';
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  HttpStatus,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { File as FileRow, Prisma } from '@prisma/client';
 import { ChannelAccessService } from '../channels/channel-access.service';
+import { lockChannels } from '../channels/channel-tx';
+import { apiError } from '../common/api-error';
+import { LOCKED_TX_OPTIONS } from '../common/identity-lock';
 import { PrismaService } from '../common/prisma.service';
+import { MessagePresenter, messageSelect } from '../messages/message-presenter';
+import { MessageDto } from '../messages/message.types';
+import { RealtimeService } from '../realtime/realtime.service';
 import { cleanQuery, likeLiteral } from '../search/like';
 import { FileDto, FilePresenter } from '../storage/file-presenter';
 import { StorageService } from '../storage/storage.service';
@@ -18,6 +33,9 @@ export interface UploadTarget {
   taskId?: string;
   folderPath?: string;
 }
+
+/** 聊天附件上傳之後多久還沒附到訊息上，就當成沒送出、收掉。 */
+export const UNSENT_UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
 
 /** 檔案庫（browse）的一筆。 */
 export interface FileLibraryItem extends FileDto {
@@ -40,6 +58,9 @@ export class FilesService {
     private readonly channels: ChannelAccessService,
     private readonly storage: StorageService,
     private readonly presenter: FilePresenter,
+    private readonly messages: MessagePresenter,
+    // 只載入檔案模組的地方（例如任務的測試）沒有即時服務；正式環境一定有
+    @Optional() @Inject(RealtimeService) private readonly realtime: RealtimeService | null,
   ) {}
 
   // ─────────── 上傳 ───────────
@@ -65,21 +86,12 @@ export class FilesService {
     });
   }
 
-  /**
-   * 系統自己產生的檔，不出現在檔案庫與搜尋。目前只有白板縮圖在用；
-   * 白板改成把縮圖存在固定路徑之後就沒有人呼叫，可以整個拿掉。
-   */
-  async upload(userId: string, workspaceId: string, file: Express.Multer.File): Promise<FileDto> {
-    await this.assertMember(userId, workspaceId);
-    return this.store(userId, workspaceId, file, { internal: true });
-  }
-
   /** 先存物件再寫資料列；資料列寫不進去就把物件收回來。物件路徑不放原始檔名。 */
   private async store(
     userId: string,
     workspaceId: string,
     file: Express.Multer.File,
-    extra: Pick<Prisma.FileUncheckedCreateInput, 'channelId' | 'taskId' | 'folderPath' | 'internal'>,
+    extra: Pick<Prisma.FileUncheckedCreateInput, 'channelId' | 'taskId' | 'folderPath'>,
   ): Promise<FileDto> {
     const id = randomUUID();
     const objectKey = `${workspaceId}/${id}`;
@@ -241,10 +253,62 @@ export class FilesService {
         throw new ForbiddenException('只有上傳者或工作空間管理員可以刪除檔案');
       }
     }
-    const row = await this.prisma.file.update({ where: { id }, data: { deletedAt: new Date() } });
+    const { row, message } = file.messageId
+      ? await this.detach(file.id, file.messageId)
+      : { row: await this.prisma.file.update({ where: { id }, data: { deletedAt: new Date() } }), message: null };
+    // 訊息少了一個附件：別人的畫面要跟著更新，不然會留著一個打不開的檔案
+    if (message) this.realtime?.toChannel(message.channelId, 'messageUpdated', message);
     const key = file.objectKey ?? legacyObjectKey(file.url, this.storage.bucket);
     if (key) await this.removeObject(key);
     return this.presenter.toDto(row);
+  }
+
+  /**
+   * 刪掉訊息上的一個附件，回傳少了它之後的訊息。跟訊息的編輯、刪除一樣先鎖頻道。
+   * 訊息只剩這個附件、又沒有文字的話不給刪：刪了會留下一則空白訊息，要刪就刪整則訊息。
+   */
+  private async detach(id: string, messageId: string): Promise<{ row: FileRow; message: MessageDto | null }> {
+    return this.prisma.$transaction(async (tx) => {
+      const found = await tx.message.findUnique({ where: { id: messageId }, select: { channelId: true } });
+      if (found) await lockChannels(tx, [found.channelId]);
+      const before = await tx.message.findUnique({ where: { id: messageId }, select: messageSelect });
+      // 鎖住之前已經被別人刪掉了（單獨刪，或跟著訊息一起刪）
+      if (!before?.files.some((f) => f.id === id)) throw new NotFoundException('檔案不存在');
+      if (!before.deletedAt && !before.content && before.type !== 'whiteboard' && before.files.length === 1) {
+        throw apiError(HttpStatus.BAD_REQUEST, 'file_in_use', '這是訊息裡唯一的內容，請直接刪除那則訊息');
+      }
+      const row = await tx.file.update({ where: { id }, data: { deletedAt: new Date() } });
+      if (before.deletedAt) return { row, message: null };
+      const after = await tx.message.findUniqueOrThrow({ where: { id: messageId }, select: messageSelect });
+      return { row, message: this.messages.toDto(after) };
+    }, LOCKED_TX_OPTIONS);
+  }
+
+  /**
+   * 收掉沒送出的聊天附件：選了檔案就會先上傳到頻道，訊息後來沒送出（關掉分頁、登出）就一直留在檔案庫。
+   * 超過 `UNSENT_UPLOAD_TTL_MS` 還沒附到訊息上的就軟刪除並清掉物件；回傳收掉幾個。
+   * 直接傳進檔案庫（沒有頻道）、任務附件、整理進資料夾的都不算。
+   */
+  async sweepUnsentUploads(now: Date): Promise<number> {
+    // 一句條件更新：同時有訊息要附上這個檔案的話，只有一邊成立
+    const rows = await this.prisma.file.updateManyAndReturn({
+      where: {
+        channelId: { not: null },
+        messageId: null,
+        taskId: null,
+        folderPath: null,
+        internal: false,
+        deletedAt: null,
+        createdAt: { lt: new Date(now.getTime() - UNSENT_UPLOAD_TTL_MS) },
+      },
+      data: { deletedAt: now },
+      select: { objectKey: true, url: true },
+    });
+    for (const row of rows) {
+      const key = row.objectKey ?? legacyObjectKey(row.url, this.storage.bucket);
+      if (key) await this.removeObject(key);
+    }
+    return rows.length;
   }
 
   // ─────────── 權限 ───────────
@@ -261,6 +325,19 @@ export class FilesService {
       internal: false,
       OR: [{ channelId: null }, { channel: this.channels.readableWhere(userId) }],
     };
+  }
+
+  /**
+   * 別的功能要引用檔案（例如資料庫的檔案欄位）時用：每一個都要是這個人在這個工作空間看得到的。
+   * 不存在、已刪除、在別的工作空間、在看不到的頻道裡，回的都是同一個錯，不透露是哪一種。
+   */
+  async assertVisible(userId: string, workspaceId: string, fileIds: string[]): Promise<void> {
+    const ids = [...new Set(fileIds)];
+    if (ids.length === 0) return;
+    const visible = await this.prisma.file.count({
+      where: { AND: [await this.visibleWhere(userId, workspaceId), { id: { in: ids } }] },
+    });
+    if (visible !== ids.length) throw new BadRequestException('部分檔案不存在或已刪除');
   }
 
   /** 單筆：不存在、已刪除、在看不到的頻道裡，都回 404（不透露有這個檔案）；不是工作空間成員回 403。 */

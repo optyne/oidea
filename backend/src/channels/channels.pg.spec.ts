@@ -415,9 +415,23 @@ describePg('頻道與私訊（真的 HTTP 與 Postgres）', (prisma) => {
       expect((await chat.call(u.bob, `DELETE /channels/${id}/members/${u.cat}`)).status).toBe(403);
       const detail = await chat.ok(u.ann, `DELETE /channels/${id}/members/${u.cat}`);
       expect(detail).toMatchObject({ id, memberCount: 2 });
-      expect(await chat.ok(u.bob, `DELETE /channels/${id}/members/${u.bob}`)).toEqual({ ok: true });
+      // 移除自己不必能管理，回的一樣是 ChannelDetail：離開那一刻的樣子，自己已經不在裡面
+      const left = await chat.ok(u.bob, `DELETE /channels/${id}/members/${u.bob}`);
+      expect(left).toMatchObject({ id, isMember: false, myRole: null, canManage: false, memberCount: 1 });
+      expect(left.members).toMatchObject([{ userId: u.ann, role: 'admin' }]);
       expect(await memberIdsOf(id)).toEqual([u.ann]);
       expect((await chat.call(u.bob, `GET /channels/${id}`)).status).toBe(403);
+    });
+
+    it('移除自己：唯一的管理員走了，回傳裡看得到誰接手；最後一個人走了頻道就刪掉，照樣回 ChannelDetail', async () => {
+      const id = await make(u.ann, [u.bob]);
+      await joinedInOrder(id, [u.ann, u.bob]);
+      const left = await chat.ok(u.ann, `DELETE /channels/${id}/members/${u.ann}`);
+      expect(left).toMatchObject({ id, isMember: false, memberCount: 1, members: [{ userId: u.bob, role: 'admin' }] });
+
+      const last = await chat.ok(u.bob, `DELETE /channels/${id}/members/${u.bob}`);
+      expect(last).toMatchObject({ id, isMember: false, memberCount: 0, members: [], _count: { members: 0 } });
+      expect(await prisma.channel.findUnique({ where: { id } })).toMatchObject({ deletedAt: expect.any(Date) });
     });
 
     it('正被移出私人頻道的人同時按「加入」：加不回去', async () => {
@@ -448,6 +462,26 @@ describePg('頻道與私訊（真的 HTTP 與 Postgres）', (prisma) => {
       await chat.ok(ann, `POST /channels/${id}/leave`);
       expect(await chat.ok(bob, `GET /channels/${id}`)).toMatchObject({ myRole: 'admin', canManage: true });
       expect(await chat.ok(cat, `GET /channels/${id}`)).toMatchObject({ myRole: 'member', canManage: false });
+    });
+
+    it('接手管理的人當下就收到自己的新摘要（canManage），不用等重連；其他人不會收到', async () => {
+      const id = await make(u.ann, [u.bob, u.cat]);
+      await joinedInOrder(id, [u.ann, u.bob, u.cat]);
+      const [bob, cat] = [await chat.connect(u.bob), await chat.connect(u.cat)];
+      await chat.ok(u.ann, `POST /channels/${id}/leave`);
+      expect(await bob.waitFor('channelAdded', (c) => c.id === id)).toMatchObject({
+        myRole: 'admin',
+        canManage: true,
+        memberCount: 2,
+      });
+      await cat.settle();
+      expect(cat.of('channelAdded')).toEqual([]);
+
+      // 被管理員移出也一樣：owner 以工作空間管理員的身分把唯一的頻道管理員 bob 移出，cat 接手
+      await chat.ok(u.bob, `POST /channels/${id}/members`, { userIds: [u.owner] });
+      await chat.ok(u.owner, `DELETE /channels/${id}/members/${u.bob}`);
+      expect(await cat.waitFor('channelAdded', (c) => c.id === id)).toMatchObject({ myRole: 'admin', canManage: true });
+      await chat.disconnectAll();
     });
 
     it('兩個管理員同時離開：不會留下沒有管理員的頻道', async () => {
@@ -484,8 +518,11 @@ describePg('頻道與私訊（真的 HTTP 與 Postgres）', (prisma) => {
       });
       await joinedInOrder(id, [boss, bob, cat]);
       await disable(boss);
+      const socket = await chat.connect(bob);
       await listOf(cat, seeded.workspaceId);
       expect(await chat.ok(bob, `GET /channels/${id}`)).toMatchObject({ canManage: true, memberCount: 2 });
+      expect(await socket.waitFor('channelAdded', (c) => c.id === id)).toMatchObject({ canManage: true });
+      await chat.disconnectAll();
     });
   });
 

@@ -99,14 +99,26 @@ export class MessageWriterService {
     return { broadcastId, messages: posted.map((p) => p.message) };
   }
 
-  /** AI 助手的回覆。它不是頻道成員，所以不檢查成員資格；也不觸發提及，免得模型產生的文字到處通知人。 */
-  async sendAsAssistant(assistantId: string, channelId: string, content: string): Promise<MessageDto> {
-    const posted = await this.prisma.$transaction(async (tx) => {
+  /**
+   * AI 助手的回覆。它不是頻道成員，所以不檢查成員資格；也不觸發提及，免得模型產生的文字到處通知人。
+   * 給了 `parentId` 就回在那個討論串裡。
+   */
+  async sendAsAssistant(
+    assistantId: string,
+    channelId: string,
+    content: string,
+    parentId: string | null = null,
+  ): Promise<MessageDto> {
+    const posted = await this.prisma.$transaction(async (tx): Promise<Posted> => {
       await lockChannels(tx, [channelId]);
       const channel = await tx.channel.findFirst({ where: { id: channelId, deletedAt: null }, select: { id: true } });
       if (!channel) throw new NotFoundException('頻道不存在');
-      const id = await this.insert(tx, assistantId, channelId, toDraft({ content }));
-      return { message: await this.load(tx, id), notifications: [] };
+      if (parentId) await this.assertOpenThread(tx, channelId, parentId);
+      const id = await this.insert(tx, assistantId, channelId, toDraft({ content, parentId: parentId ?? undefined }));
+      const message = await this.load(tx, id);
+      if (!parentId) return { message, notifications: [] };
+      const parentReplyCount = await tx.message.count({ where: { parentId, deletedAt: null } });
+      return { message, notifications: [], parentReplyCount };
     }, LOCKED_TX_OPTIONS);
     await this.publish([posted]);
     return posted.message;

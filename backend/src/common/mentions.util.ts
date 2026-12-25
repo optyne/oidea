@@ -12,6 +12,12 @@ export const MENTION_EVERYONE_ID = 'all';
 /** 通知預覽最多幾個字。 */
 const PREVIEW_LENGTH = 140;
 
+/**
+ * 舊式 `@username`。前面不能緊接著英數或 `.`、`+`、`-`、`/`（那是 email 或網址的一部分，不是提及）；
+ * 帳號裡可以有 `.` 與 `-`，但句尾的標點不算在帳號裡（`@amy.` 是提到 amy）。
+ */
+const USERNAME = /(?<![A-Za-z0-9_.+/-])@([A-Za-z0-9_][A-Za-z0-9_.-]{0,31})/g;
+
 /** 名稱裡可以有方括號（`@[Amy [PM]](id)`），但不跨過另一個 `@[`。 */
 const STRUCTURED = /@\[((?:(?!@\[|\]\().)+)\]\(([^)]+)\)/g;
 
@@ -32,7 +38,9 @@ export function extractMentionTokens(content: string): MentionTokens {
   const withoutStructured = content.replace(STRUCTURED, ' ');
   const usernames = Array.from(
     new Set(
-      Array.from(withoutStructured.matchAll(/@([A-Za-z0-9_]{2,32})/g), (m) => m[1]),
+      Array.from(withoutStructured.matchAll(USERNAME), (m) => m[1].replace(/[.-]+$/, '')).filter(
+        (name) => name.length >= 2,
+      ),
     ),
   );
 

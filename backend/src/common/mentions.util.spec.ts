@@ -27,6 +27,18 @@ describe('extractMentionTokens', () => {
     expect(extractMentionTokens('@[待辦] 給 @[Bob](u-2)').structuredIds).toEqual(['u-2']);
   });
 
+  it('email 與網址裡的 @ 不是提及', () => {
+    for (const text of ['寄到 bob@company.com', 'a.b@company.com', 'x+tag@company.io', 'https://host/@company', 'a-@company']) {
+      expect([text, extractMentionTokens(text).usernames]).toEqual([text, []]);
+    }
+  });
+
+  it('帳號裡的 . 與 - 算在帳號裡，句尾的標點不算；括號或中文後面可以直接提及', () => {
+    expect(extractMentionTokens('@john.doe 你好').usernames).toEqual(['john.doe']);
+    expect(extractMentionTokens('請問@mary-ann，還有（@amy_lin）跟 @bob.').usernames).toEqual(['mary-ann', 'amy_lin', 'bob']);
+    expect(extractMentionTokens('@a. @- @.x').usernames).toEqual([]);
+  });
+
   it('沒有內容回空的結果', () => {
     expect(extractMentionTokens('')).toEqual({ structuredIds: [], usernames: [], everyone: false });
   });

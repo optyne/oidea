@@ -101,6 +101,35 @@ void main() {
     });
   });
 
+  group('別處的變動（notificationsChanged）', () {
+    test('在別的分頁標成已讀、通知跟著訊息被刪掉：數字用後端給的，開著的清單重抓', () async {
+      await start();
+      server.notifyMention(server.post('c1', '@[陳我](u-me) 第一則'));
+      server.notifyMention(server.post('c1', '@[陳我](u-me) 第二則'));
+      await settle();
+      final list = container.listen(notificationsListProvider, (_, __) {});
+      await settle();
+      expect(container.read(unreadNotificationCountProvider), 2);
+      expect(list.read().value!.map((n) => n.read), [false, false]);
+      final counted = server.count('getUnreadCount');
+
+      // 別的分頁把第一則標成已讀。
+      server.notifications.last['read'] = true;
+      server.push('notificationsChanged', {'unreadCount': 1});
+      await settle();
+      expect(container.read(unreadNotificationCountProvider), 1);
+      expect(list.read().value!.map((n) => n.read), [false, true]);
+
+      // 第二則的訊息被刪了，通知跟著不見。
+      server.notifications.removeAt(0);
+      server.push('notificationsChanged', {'unreadCount': 0});
+      await settle();
+      expect(container.read(unreadNotificationCountProvider), 0);
+      expect(list.read().value!.map((n) => n.id), ['n1']);
+      expect(server.count('getUnreadCount'), counted, reason: '事件已經帶了數字');
+    });
+  });
+
   group('桌面通知', () {
     test('私訊跳通知：寫誰、說什麼，點了跳到那一則', () async {
       await start();

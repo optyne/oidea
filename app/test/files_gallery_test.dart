@@ -53,6 +53,54 @@ void main() {
     expect(app.opened.last, '${base}files/f1/content?exp=4102444800&sig=abc&download=1');
   });
 
+  group('簽章網址過期（畫面開了很久）', () {
+    const expired = '/files/f1/content?exp=1&sig=old';
+
+    testWidgets('開啟、下載前先換一份新的網址', (tester) async {
+      server.library.firstWhere((f) => f['id'] == 'f1')['url'] = expired;
+      final app = await openFiles(tester);
+
+      await app.tap(find.text('合約.pdf'));
+      expect(server.calls, contains('getFile f1'));
+      expect(app.opened.single, '${base}files/f1/content?exp=4102444800&sig=fresh');
+
+      await app.tap(menuOf('合約.pdf'));
+      await app.tap(find.text('下載'));
+      expect(app.opened.last, '${base}files/f1/content?exp=4102444800&sig=fresh&download=1');
+    });
+
+    testWidgets('換不到新的（檔案已經刪掉）就說明，不會開出過期的網址', (tester) async {
+      server.library.firstWhere((f) => f['id'] == 'f1')['url'] = expired;
+      final app = await openFiles(tester);
+      server.failNext('getFile', httpError(404, {'message': '檔案不存在'}));
+      await app.tap(find.text('合約.pdf'));
+      expect(app.opened, isEmpty);
+      expect(find.text('檔案不存在'), findsOneWidget);
+    });
+
+    testWidgets('縮圖載不出來就重抓清單換新的網址，同一個網址只抓一次', (tester) async {
+      final f2 = server.library.firstWhere((f) => f['id'] == 'f2');
+      f2['url'] = '/files/f2/content?exp=1&sig=old';
+      final app = await openFiles(tester);
+      await app.settle();
+      // 後端一直給過期的網址也只重抓一次，不會繞圈。
+      expect(server.count('browseWorkspaceFiles'), 2);
+      expect(imageUrls(tester), ['${base}files/f2/content?exp=1&sig=old']);
+
+      // 換一個過期的網址（下一輪）：重抓之後拿到新的。
+      f2['url'] = '/files/f2/content?exp=2&sig=old';
+      final release = server.hold('browseWorkspaceFiles');
+      await tester.tap(find.byTooltip('重新載入'));
+      await tester.pump();
+      f2['url'] = '/files/f2/content?exp=4102444800&sig=new';
+      release();
+      await app.settle();
+      await app.settle();
+      expect(server.count('browseWorkspaceFiles'), 4);
+      expect(imageUrls(tester), ['${base}files/f2/content?exp=4102444800&sig=new']);
+    });
+  });
+
   testWidgets('網址是空的就說明，不會按了沒反應', (tester) async {
     server.library.first['url'] = null;
     final app = await openFiles(tester);
@@ -114,6 +162,25 @@ void main() {
       await app.tap(find.widgetWithText(FilledButton, '刪除'));
       expect(find.text('只有上傳者或工作空間管理員可以刪除檔案'), findsOneWidget);
       expect(find.text('合約.pdf'), findsOneWidget);
+    });
+
+    testWidgets('是訊息裡唯一的內容（400 file_in_use）：照後端的說明，檔案留著', (tester) async {
+      server.myRole = 'admin';
+      final app = await openFiles(tester);
+      for (final body in [
+        {'code': 'file_in_use', 'message': '這是訊息裡唯一的內容，請直接刪除那則訊息'},
+        {'code': 'file_in_use', 'message': 'File is the only content of its message'},
+      ]) {
+        server.failNext('deleteFile', httpError(400, body));
+        await app.tap(menuOf('合約.pdf'));
+        await app.tap(find.text('刪除'));
+        await app.tap(find.widgetWithText(FilledButton, '刪除'));
+        expect(find.text('這是訊息裡唯一的內容，請直接刪除那則訊息'), findsOneWidget, reason: '$body');
+        expect(find.text('合約.pdf'), findsOneWidget);
+        // 等提示消失，下一輪才不會看到上一輪的。
+        await tester.pump(const Duration(seconds: 6));
+        await app.settle();
+      }
     });
   });
 

@@ -4,6 +4,7 @@ import { ChannelAccessService } from '../channels/channel-access.service';
 import { FilesService } from './files.service';
 import { PrismaService } from '../common/prisma.service';
 import { FilePresenter } from '../storage/file-presenter';
+import { MessagePresenter } from '../messages/message-presenter';
 import { StorageService } from '../storage/storage.service';
 
 /**
@@ -72,6 +73,7 @@ describe('FilesService — characterization', () => {
         { provide: ChannelAccessService, useValue: channels },
         { provide: StorageService, useValue: storage },
         { provide: FilePresenter, useValue: new FilePresenter({ sign: (path: string) => `${path}?signed` } as any) },
+        { provide: MessagePresenter, useValue: {} },
       ],
     }).compile();
     service = module.get(FilesService);
@@ -84,12 +86,6 @@ describe('FilesService — characterization', () => {
     expect(res).toEqual(
       expect.objectContaining({ workspaceId: 'ws-1', uploaderId: 'u-1', fileName: 'a.png', folderPath: 'a/b' }),
     );
-  });
-
-  it('upload() — the call the whiteboard makes for thumbnails — marks the row internal', async () => {
-    const file = { originalname: 'a.png', buffer: Buffer.from('x'), size: 1, mimetype: 'image/png' } as any;
-    const { id } = await service.upload('u-1', 'ws-1', file);
-    expect(prisma.file.create).toHaveBeenCalledWith({ data: expect.objectContaining({ id, internal: true }) });
   });
 
   it('findById returns the row; missing is 404', async () => {
@@ -147,7 +143,6 @@ describe('FilesService — characterization', () => {
     it('upload into a foreign workspace → 403, nothing stored', async () => {
       const file = { originalname: 'a.png', buffer: Buffer.from('x'), size: 1, mimetype: 'image/png' } as any;
       await expect(service.saveUpload('u-2', 'ws-1', file)).rejects.toBeInstanceOf(ForbiddenException);
-      await expect(service.upload('u-2', 'ws-1', file)).rejects.toBeInstanceOf(ForbiddenException);
       expect(storage.put).not.toHaveBeenCalled();
       expect(prisma.file.create).not.toHaveBeenCalled();
     });

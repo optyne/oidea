@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { DatabasesService } from './databases.service';
 import { PrismaService } from '../common/prisma.service';
+import { FilesService } from '../files/files.service';
 
 type PrismaMock = {
   workspaceMember: { findUnique: jest.Mock };
@@ -60,6 +61,7 @@ const buildPrismaMock = (): PrismaMock => ({
 describe('DatabasesService', () => {
   let service: DatabasesService;
   let prisma: PrismaMock;
+  let files: { assertVisible: jest.Mock };
 
   const USER_ID = 'user-1';
   const WS_ID = 'ws-1';
@@ -67,10 +69,13 @@ describe('DatabasesService', () => {
 
   beforeEach(async () => {
     prisma = buildPrismaMock();
+    // 檔案看不看得到由 FilesService 決定（真的規則在 files.pg.spec.ts 測）；預設全部看得到
+    files = { assertVisible: jest.fn().mockResolvedValue(undefined) };
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         DatabasesService,
         { provide: PrismaService, useValue: prisma },
+        { provide: FilesService, useValue: files },
       ],
     }).compile();
     service = module.get(DatabasesService);
@@ -427,13 +432,11 @@ describe('DatabasesService', () => {
 
       it('TC-D04-010: 檔案同 workspace → 接受', async () => {
         prisma.databaseColumn.findMany.mockResolvedValue([fileColumn()]);
-        prisma.file.findMany.mockResolvedValue([
-          { id: 'f-1', workspaceId: WS_ID },
-        ]);
         prisma.databaseRow.create.mockResolvedValue({ id: 'r-1', cells: [] });
         await service.addRow(USER_ID, DB_ID, {
           values: { 'c-f': { fileIds: ['f-1'] } },
         });
+        expect(files.assertVisible).toHaveBeenCalledWith(USER_ID, WS_ID, ['f-1']);
         expect(prisma.databaseRow.create).toHaveBeenCalled();
       });
 
@@ -468,10 +471,6 @@ describe('DatabasesService', () => {
         prisma.databaseColumn.findMany.mockResolvedValue([
           fileColumn({ options: { multiple: true } }),
         ]);
-        prisma.file.findMany.mockResolvedValue([
-          { id: 'f-1', workspaceId: WS_ID },
-          { id: 'f-2', workspaceId: WS_ID },
-        ]);
         prisma.databaseRow.create.mockResolvedValue({ id: 'r-1', cells: [] });
         await service.addRow(USER_ID, DB_ID, {
           values: { 'c-f': { fileIds: ['f-1', 'f-2'] } },
@@ -481,7 +480,7 @@ describe('DatabasesService', () => {
 
       it('TC-D04-015: 檔案不存在 / 軟刪 → BadRequest', async () => {
         prisma.databaseColumn.findMany.mockResolvedValue([fileColumn()]);
-        prisma.file.findMany.mockResolvedValue([]); // 什麼都撈不到
+        files.assertVisible.mockRejectedValue(new BadRequestException('部分檔案不存在或已刪除'));
         await expect(
           service.addRow(USER_ID, DB_ID, {
             values: { 'c-f': { fileIds: ['ghost'] } },
@@ -489,16 +488,36 @@ describe('DatabasesService', () => {
         ).rejects.toBeInstanceOf(BadRequestException);
       });
 
-      it('TC-D04-016: 檔案屬他 workspace → BadRequest', async () => {
+      it('TC-D04-016: 看不到的檔案（別的工作空間、看不到的頻道）由 FilesService 擋下，不寫入資料列', async () => {
         prisma.databaseColumn.findMany.mockResolvedValue([fileColumn()]);
-        prisma.file.findMany.mockResolvedValue([
-          { id: 'f-1', workspaceId: 'other-ws' },
-        ]);
+        files.assertVisible.mockRejectedValue(new BadRequestException('部分檔案不存在或已刪除'));
         await expect(
           service.addRow(USER_ID, DB_ID, {
             values: { 'c-f': { fileIds: ['f-1'] } },
           }),
         ).rejects.toBeInstanceOf(BadRequestException);
+        expect(prisma.databaseRow.create).not.toHaveBeenCalled();
+      });
+
+      it('F6: updateRow 只檢查新放進來的檔案；格子裡原本就有的原樣留著', async () => {
+        prisma.databaseRow.findUnique
+          .mockResolvedValueOnce({
+            id: 'r-1',
+            databaseId: DB_ID,
+            position: 0,
+            deletedAt: null,
+            database: { workspaceId: WS_ID },
+            cells: [{ columnId: 'c-f', value: { fileIds: ['f-old'] } }],
+          })
+          .mockResolvedValueOnce({ id: 'r-1', cells: [] });
+        asMember();
+        prisma.databaseColumn.findMany.mockResolvedValue([fileColumn({ options: { multiple: true } })]);
+        prisma.databaseCell.upsert.mockResolvedValue({});
+        prisma.databaseRow.update.mockResolvedValue({});
+        await service.updateRow(USER_ID, 'r-1', {
+          values: { 'c-f': { fileIds: ['f-old', 'f-new'] } },
+        });
+        expect(files.assertVisible).toHaveBeenCalledWith(USER_ID, WS_ID, ['f-new']);
       });
 
       it('TC-D04-017: 空陣列 (清空附件) 可接受', async () => {
@@ -508,7 +527,7 @@ describe('DatabasesService', () => {
           values: { 'c-f': { fileIds: [] } },
         });
         expect(prisma.databaseRow.create).toHaveBeenCalled();
-        expect(prisma.file.findMany).not.toHaveBeenCalled();
+        expect(files.assertVisible).toHaveBeenCalledWith(USER_ID, WS_ID, []);
       });
     });
   });

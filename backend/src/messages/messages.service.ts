@@ -17,6 +17,7 @@ import { LOCKED_TX_OPTIONS } from '../common/identity-lock';
 import { PrismaService } from '../common/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { RealtimeService } from '../realtime/realtime.service';
+import { legacyObjectKey } from '../files/file-content';
 import { StorageService } from '../storage/storage.service';
 import { BroadcastMessageDto } from './dto/broadcast-message.dto';
 import { ConvertMessageToTaskDto } from './dto/convert-to-task.dto';
@@ -88,6 +89,7 @@ export class MessagesService {
         ?.handleAiMention({
           messageId: message.id,
           channelId: message.channelId,
+          parentId: message.parentId,
           content: message.content,
           actorId: userId,
         })
@@ -224,7 +226,7 @@ export class MessagesService {
 
   /** 自己的，或能管理這個頻道的人。附件與通知一起刪；底下還有回覆就留下空殼。 */
   async delete(userId: string, messageId: string): Promise<MessageDeleted> {
-    const { events, wasPinned, objectKeys } = await this.prisma.$transaction(async (tx) => {
+    const { events, wasPinned, objectKeys, lostUnread } = await this.prisma.$transaction(async (tx) => {
       const message = await this.lockMessage(tx, messageId);
       const access = await accessIn(tx).assertCanRead(userId, message.channelId);
       if (message.senderId !== userId && !ChannelAccessService.canManage(access)) {
@@ -235,14 +237,16 @@ export class MessagesService {
       const files = await tx.file.updateManyAndReturn({
         where: { messageId, deletedAt: null },
         data: { deletedAt },
-        select: { objectKey: true },
+        select: { objectKey: true, url: true },
       });
       const unpinned = await tx.pinnedMessage.deleteMany({ where: { messageId } });
-      await this.notifier.retract(tx, message);
+      const lostUnread = await this.notifier.retract(tx, message);
       return {
+        lostUnread,
         events: await this.deletionEvents(tx, message),
         wasPinned: unpinned.count > 0,
-        objectKeys: files.flatMap((f) => f.objectKey ?? []),
+        // 舊檔沒有 objectKey，路徑從舊網址反推（跟單獨刪檔案時一樣）
+        objectKeys: files.flatMap((f) => f.objectKey ?? legacyObjectKey(f.url, this.storage.bucket) ?? []),
       };
     }, LOCKED_TX_OPTIONS);
 
@@ -250,6 +254,8 @@ export class MessagesService {
     for (const event of events) this.realtime.toChannel(channelId, 'messageDeleted', event);
     if (wasPinned) this.realtime.toChannel(channelId, 'pinUpdated', { channelId, messageId, pinned: false });
     this.removeObjects(objectKeys);
+    // 少了未讀通知的人：鈴鐺數字跟著降
+    await this.notifications.pushUnreadCount(lostUnread);
     return events[0];
   }
 

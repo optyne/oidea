@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/api_client.dart';
 import '../../../core/network/api_error.dart';
+import '../../files/file_links.dart';
 import '../../mentions/mention_text_controller.dart';
 import '../data/chat_api.dart';
 import '../models/chat_models.dart';
@@ -19,7 +20,10 @@ final composerProvider =
     StateNotifierProvider.family<ComposerController, ComposerState, ConversationKey>((ref, key) {
   final scope = ref.watch(chatScopeProvider);
   final client = ref.watch(apiClientProvider);
+  // 先問好後端的上傳上限，選檔案的時候就有。
+  ref.listen(maxUploadBytesProvider, (_, __) {});
   return ComposerController(
+    uploadLimit: () => ref.read(maxUploadBytesProvider),
     upload: (name, bytes, onProgress, cancelToken) => ref.read(chatApiProvider).upload(
           workspaceId: scope?.workspaceId ?? '',
           channelId: key.channelId,
@@ -103,8 +107,12 @@ class ComposerState {
 }
 
 class ComposerController extends StateNotifier<ComposerState> {
-  ComposerController({required UploadFile upload, required Future<void> Function(String fileId) deleteUploaded})
-      : _upload = upload,
+  ComposerController({
+    required UploadFile upload,
+    required Future<void> Function(String fileId) deleteUploaded,
+    int Function()? uploadLimit,
+  })  : _upload = upload,
+        _uploadLimit = uploadLimit ?? (() => maxUploadBytes),
         _deleteUploaded = deleteUploaded,
         super(const ComposerState()) {
     text.addListener(_onTextChanged);
@@ -117,6 +125,9 @@ class ComposerController extends StateNotifier<ComposerState> {
 
   final UploadFile _upload;
   final Future<void> Function(String fileId) _deleteUploaded;
+
+  /// 現在單一檔案的上限（後端說的，沒說就是預設值）。
+  final int Function() _uploadLimit;
   final MentionTextController text = MentionTextController();
 
   int _nextId = 0;
@@ -151,6 +162,11 @@ class ComposerController extends StateNotifier<ComposerState> {
   }
 
   Attachment _attachment(PickedFile f) {
+    final tooLarge = f.bytes == null ? null : uploadTooLargeMessage(f.bytes!.length, limit: _uploadLimit());
+    if (tooLarge != null) {
+      // 不留內容：傳了也會被後端拒絕，重試沒有用。
+      return Attachment(id: _nextId++, name: f.name, mimeType: f.mimeType, bytes: null, status: AttachmentStatus.failed, error: tooLarge);
+    }
     final waiting = Attachment(id: _nextId++, name: f.name, mimeType: f.mimeType, bytes: f.bytes);
     if (f.bytes != null) return waiting;
     return waiting.copyWith(status: AttachmentStatus.failed, error: '讀不到這個檔案，可能是資料夾或檔案太大');

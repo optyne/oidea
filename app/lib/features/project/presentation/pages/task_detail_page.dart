@@ -81,6 +81,11 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
     final result = await FilePicker.platform.pickFiles(withData: true);
     if (result == null || result.files.isEmpty) return;
     final picked = result.files.first;
+    final tooLarge = uploadTooLargeMessage(picked.size, limit: ref.read(maxUploadBytesProvider));
+    if (tooLarge != null) {
+      if (mounted) showNotice(context, tooLarge);
+      return;
+    }
     final bytes = picked.bytes;
     if (bytes == null) return;
 
@@ -207,6 +212,8 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 先問好後端的上傳上限，選檔案的時候就有。
+    ref.watch(maxUploadBytesProvider);
     final taskAsync = ref.watch(taskProvider(widget.taskId));
     final myId = ref.watch(authStateProvider.select((s) => s.userId));
     final theme = Theme.of(context);

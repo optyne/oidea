@@ -10,6 +10,7 @@ const _messageByCode = {
   'invalid_parent': '原本的訊息已經不在了，沒辦法回覆',
   'invalid_files': '附件已經失效，請重新上傳',
   'file_too_large': '檔案太大，沒辦法上傳',
+  'file_in_use': '這是訊息裡唯一的內容，請直接刪除那則訊息',
 };
 
 final _cjk = RegExp(r'[一-鿿]');

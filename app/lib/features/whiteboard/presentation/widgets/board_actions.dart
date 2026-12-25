@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../../core/network/api_url.dart';
+import '../../../files/file_links.dart' show isFileUrlExpired;
 
 /// 問白板的名稱；取消是 null。留空時用 [ifEmpty]，沒有給 [ifEmpty] 就不讓送出。
 Future<String?> askBoardTitle(
@@ -88,10 +89,15 @@ Future<bool> confirmDelete(BuildContext context, {required String title, require
 
 /// 白板或頁面的縮圖。縮圖一律畫在白底上，深色主題也是。
 class BoardThumbnail extends StatelessWidget {
-  const BoardThumbnail({super.key, required this.url});
+  const BoardThumbnail({super.key, required this.url, this.onExpired});
 
-  /// 後端給的相對網址；還沒有縮圖是 null。
+  /// 後端給的相對網址（有期限的簽章網址）；還沒有縮圖是 null。
   final String? url;
+
+  /// 縮圖載不出來而且網址過期了：請外面重抓清單換新的網址。同一個網址只叫一次。
+  final VoidCallback? onExpired;
+
+  static final Set<String> _refetchedFor = {};
 
   @override
   Widget build(BuildContext context) {
@@ -107,7 +113,15 @@ class BoardThumbnail extends StatelessWidget {
         fit: BoxFit.contain,
         // 更新縮圖時網址會變，新的載好之前先留著舊的，不要閃
         gaplessPlayback: true,
-        errorBuilder: (_, __, ___) => placeholder,
+        errorBuilder: (context, _, __) {
+          final refetch = onExpired;
+          if (refetch != null && isFileUrlExpired(url) && _refetchedFor.add(url!)) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (context.mounted) refetch();
+            });
+          }
+          return placeholder;
+        },
       ),
     );
   }

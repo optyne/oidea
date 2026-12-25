@@ -140,6 +140,11 @@ class _FilesGalleryPageState extends ConsumerState<FilesGalleryPage> {
     final picked = await FilePicker.platform.pickFiles(withData: true);
     if (picked == null || picked.files.isEmpty) return;
     final file = picked.files.first;
+    final tooLarge = uploadTooLargeMessage(file.size, limit: ref.read(maxUploadBytesProvider));
+    if (tooLarge != null) {
+      if (mounted) showNotice(context, tooLarge);
+      return;
+    }
     final bytes = file.bytes;
     if (bytes == null) return;
     setState(() => _uploading = true);
@@ -191,6 +196,18 @@ class _FilesGalleryPageState extends ConsumerState<FilesGalleryPage> {
         fallback: '檔案打不開，請再試一次',
       );
 
+  /// 已經為了哪些過期的網址重抓過；同一個網址只重抓一次。
+  final Set<String> _refetchedFor = {};
+
+  /// 縮圖載不出來：簽章網址過期了的話，重抓清單換新的網址。
+  void _onThumbnailError(ChatFile file) {
+    final url = file.url;
+    if (url == null || !isFileUrlExpired(url) || !_refetchedFor.add(url)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _fetch();
+    });
+  }
+
   /// 後端只讓上傳的人，或工作空間的擁有者與管理員刪除。
   bool _canDelete(Map<String, dynamic> item) {
     final me = ref.read(authStateProvider).userId;
@@ -217,6 +234,8 @@ class _FilesGalleryPageState extends ConsumerState<FilesGalleryPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 先問好後端的上傳上限，選檔案的時候就有。
+    ref.watch(maxUploadBytesProvider);
     ref.watch(workspaceMembersProvider); // 先載入，打開選單時才知道能不能刪除
     final isWide = MediaQuery.sizeOf(context).width > 760;
     final mainPane = Column(
@@ -617,7 +636,10 @@ class _FilesGalleryPageState extends ConsumerState<FilesGalleryPage> {
                       ? Image.network(
                           thumbnail,
                           fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => _iconPlaceholder(mime),
+                          errorBuilder: (_, __, ___) {
+                            _onThumbnailError(file);
+                            return _iconPlaceholder(mime);
+                          },
                           loadingBuilder: (_, child, p) =>
                               p == null ? child : _iconPlaceholder(mime),
                         )

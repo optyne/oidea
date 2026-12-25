@@ -1,5 +1,5 @@
 import type { AddressInfo } from 'net';
-import { Controller, Get, UnauthorizedException } from '@nestjs/common';
+import { Controller, ForbiddenException, Get, UnauthorizedException } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
@@ -12,6 +12,8 @@ import { AuthService } from '../auth/auth.service';
 import { FileContentController } from '../files/file-content.controller';
 import { StorageService } from '../storage/storage.service';
 import { UrlSigner } from '../storage/url-signer';
+import { WhiteboardThumbnailController } from '../whiteboard/whiteboard-assets.controller';
+import { WhiteboardAssetsService } from '../whiteboard/whiteboard-assets.service';
 import { Clock } from './clock';
 import { PrismaService } from './prisma.service';
 import { throttleOptions, UserThrottlerGuard } from './user-throttler.guard';
@@ -79,7 +81,7 @@ describe('速率限制：登入的人各算各的，其他按 IP', () => {
         ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true, load: [() => ({ JWT_SECRET: 'test-secret' })] }),
         ThrottlerModule.forRoot(throttleOptions()),
       ],
-      controllers: [PingController, AuthController, FileContentController],
+      controllers: [PingController, AuthController, FileContentController, WhiteboardThumbnailController],
       providers: [
         { provide: APP_GUARD, useClass: UserThrottlerGuard },
         {
@@ -94,6 +96,14 @@ describe('速率限制：登入的人各算各的，其他按 IP', () => {
         { provide: PrismaService, useValue: {} },
         { provide: StorageService, useValue: {} },
         { provide: Clock, useValue: {} },
+        {
+          provide: WhiteboardAssetsService,
+          useValue: {
+            openThumbnail: async () => {
+              throw new ForbiddenException('簽章無效');
+            },
+          },
+        },
       ],
     }).compile();
     app = moduleRef.createNestApplication<NestExpressApplication>({ logger: false });
@@ -202,6 +212,19 @@ describe('速率限制：登入的人各算各的，其他按 IP', () => {
 
   it('檔案內容不計次：一次打開很多圖片的頻道不會被擋', async () => {
     expect(await blocked(200, {}, '/files/f-1/content')).toBe(0);
+  });
+
+  it('白板縮圖也不計次：一次列出很多頁的白板不會被擋，也不會吃掉其他接口的額度', async () => {
+    const statuses = await Promise.all(
+      Array.from({ length: 200 }, async () => {
+        const res = await request('/whiteboard/b-1/pages/p-1/thumbnail?exp=1&sig=x', {});
+        await res.arrayBuffer();
+        return res.status;
+      }),
+    );
+    // 每一個都走到接口本身（簽章不對 → 403），沒有一個是 429
+    expect([...new Set(statuses)]).toEqual([403]);
+    expect(await blocked(20, {})).toBe(0);
   });
 
   it('一個人被擋過又恢復，不會讓別人的次數停在原地', async () => {

@@ -5,6 +5,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../common/prisma.service';
+import { FilesService } from '../files/files.service';
 import { CreateDatabaseDto } from './dto/create-database.dto';
 import { UpdateDatabaseDto } from './dto/update-database.dto';
 import {
@@ -17,7 +18,10 @@ import { UpsertRowDto } from './dto/upsert-row.dto';
 
 @Injectable()
 export class DatabasesService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private files: FilesService,
+  ) {}
 
   // ---------- Database CRUD ----------
 
@@ -139,7 +143,7 @@ export class DatabasesService {
     const columns = await this.prisma.databaseColumn.findMany({
       where: { databaseId },
     });
-    await this.validateRowValues(columns, dto.values, db.workspaceId);
+    await this.validateRowValues(columns, dto.values, db.workspaceId, userId);
 
     return this.prisma.databaseRow.create({
       data: {
@@ -159,7 +163,7 @@ export class DatabasesService {
   async updateRow(userId: string, rowId: string, dto: UpsertRowDto) {
     const row = await this.prisma.databaseRow.findUnique({
       where: { id: rowId },
-      include: { database: true },
+      include: { database: true, cells: true },
     });
     if (!row || row.deletedAt)
       throw new NotFoundException('資料列不存在');
@@ -168,10 +172,18 @@ export class DatabasesService {
     const columns = await this.prisma.databaseColumn.findMany({
       where: { databaseId: row.databaseId },
     });
+    // 格子裡原本就有的檔案可以原樣留著：別人放的檔案自己不一定看得到，不該因此改不了這一列
+    const existingFileIds = new Map<string, Set<string>>();
+    for (const cell of row.cells ?? []) {
+      const ids = (cell.value as { fileIds?: unknown } | null)?.fileIds;
+      if (Array.isArray(ids)) existingFileIds.set(cell.columnId, new Set(ids as string[]));
+    }
     await this.validateRowValues(
       columns,
       dto.values,
       row.database.workspaceId,
+      userId,
+      existingFileIds,
     );
 
     await this.prisma.$transaction([
@@ -252,6 +264,8 @@ export class DatabasesService {
     columns: { id: string; type: string; required: boolean; options: unknown }[],
     values: Record<string, unknown>,
     workspaceId: string,
+    userId: string,
+    existingFileIds: Map<string, Set<string>> = new Map(),
   ) {
     const columnById = new Map(columns.map((c) => [c.id, c]));
     for (const [columnId, value] of Object.entries(values)) {
@@ -261,7 +275,13 @@ export class DatabasesService {
       }
       if (value === null || value === undefined) continue;
       if (col.type === 'file') {
-        await this.assertFileCellValid(value, col.options, workspaceId);
+        await this.assertFileCellValid(
+          value,
+          col.options,
+          workspaceId,
+          userId,
+          existingFileIds.get(columnId),
+        );
       } else {
         this.assertValueMatchesType(col.type as ColumnType, value, col.options);
       }
@@ -308,6 +328,8 @@ export class DatabasesService {
     value: unknown,
     options: unknown,
     workspaceId: string,
+    userId: string,
+    alreadyInCell: Set<string> = new Set(),
   ) {
     const fileIds = (value as { fileIds?: unknown })?.fileIds;
     if (!Array.isArray(fileIds)) {
@@ -322,17 +344,11 @@ export class DatabasesService {
     if (!multiple && fileIds.length > 1) {
       throw new BadRequestException('此欄位僅允許單一檔案');
     }
-    if (fileIds.length === 0) return;
-
-    const files = await this.prisma.file.findMany({
-      where: { id: { in: fileIds as string[] }, deletedAt: null },
-      select: { id: true, workspaceId: true },
-    });
-    if (files.length !== fileIds.length) {
-      throw new BadRequestException('部分檔案不存在或已刪除');
-    }
-    if (files.some((f) => f.workspaceId !== workspaceId)) {
-      throw new BadRequestException('檔案須與資料庫屬於同一工作空間');
-    }
+    // 新放進來的檔案要是這個人看得到的（檔案的唯一可見規則：同工作空間、看得到所在的頻道、不是內部檔）
+    await this.files.assertVisible(
+      userId,
+      workspaceId,
+      (fileIds as string[]).filter((id) => !alreadyInCell.has(id)),
+    );
   }
 }

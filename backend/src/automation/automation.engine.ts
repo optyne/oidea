@@ -49,6 +49,7 @@ export class AutomationEngine {
   private async dispatch(
     rule: {
       id: string;
+      workspaceId: string;
       createdBy: string;
       action: string;
       actionConfig: unknown;
@@ -61,6 +62,10 @@ export class AutomationEngine {
         const userId = cfg.userId as string;
         const title = (cfg.title as string) || '任務已完成';
         const template = (cfg.contentTemplate as string) || '{{task.title}}';
+        // 建規則時檢查過，但對象之後可能離開工作空間或停用；舊規則也可能指到別的工作空間的人
+        if (!(await this.automation.isActiveMember(rule.workspaceId, userId))) {
+          throw new Error('通知對象已不是此工作空間的成員');
+        }
         await this.notifications.create({
           userId,
           type: 'automation',

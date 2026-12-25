@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import { activeUserWhere } from '../channels/channel-tx';
 import { PrismaService } from '../common/prisma.service';
 import {
   CreateAutomationRuleDto,
@@ -19,6 +20,7 @@ export class AutomationService {
   async create(userId: string, dto: CreateAutomationRuleDto) {
     await this.assertWorkspaceMember(userId, dto.workspaceId);
     this.validateActionConfig(dto.action, dto.actionConfig);
+    await this.assertTargetInWorkspace(dto.workspaceId, dto.action, dto.actionConfig);
 
     return this.prisma.automationRule.create({
       data: {
@@ -59,6 +61,7 @@ export class AutomationService {
     }
     if (dto.actionConfig !== undefined) {
       this.validateActionConfig(rule.action, dto.actionConfig);
+      await this.assertTargetInWorkspace(rule.workspaceId, rule.action, dto.actionConfig);
     }
     return this.prisma.automationRule.update({
       where: { id },
@@ -103,7 +106,39 @@ export class AutomationService {
     });
   }
 
+  /** 這個人現在是不是這個工作空間裡可以收通知的人（帳號沒停用、還在工作空間裡）。engine 觸發當下也用這個再查一次。 */
+  async isActiveMember(workspaceId: string, userId: string): Promise<boolean> {
+    const user = await this.prisma.user.findFirst({
+      where: { id: userId, ...activeUserWhere(workspaceId) },
+      select: { id: true },
+    });
+    return user !== null;
+  }
+
   // ---------- 內部 ----------
+
+  /**
+   * 規則的對象（要通知的人、要發的頻道）必須在規則自己的工作空間裡，
+   * 否則任何成員都能把通知推給別的工作空間的人。不存在跟不在這個工作空間回同一個錯。
+   */
+  private async assertTargetInWorkspace(
+    workspaceId: string,
+    action: string,
+    config: Record<string, unknown>,
+  ) {
+    if (action === 'notify_user') {
+      if (!(await this.isActiveMember(workspaceId, config.userId as string))) {
+        throw new BadRequestException('通知對象不是此工作空間的成員');
+      }
+    }
+    if (action === 'post_to_channel') {
+      const channel = await this.prisma.channel.findFirst({
+        where: { id: config.channelId as string, workspaceId, deletedAt: null },
+        select: { id: true },
+      });
+      if (!channel) throw new BadRequestException('頻道不存在或不屬於此工作空間');
+    }
+  }
 
   private async assertWorkspaceMember(userId: string, workspaceId: string) {
     const member = await this.prisma.workspaceMember.findUnique({

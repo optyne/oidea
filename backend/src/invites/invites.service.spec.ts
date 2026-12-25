@@ -4,6 +4,7 @@ import { InvitesService } from './invites.service';
 import { PrismaService } from '../common/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { CompanyService } from '../company/company.service';
+import { realtimeStubs } from '../realtime/testing/realtime-stubs';
 
 // tx mock：$transaction(callback) 直接把 txMock 餵給 callback
 const buildTx = () => ({
@@ -41,6 +42,7 @@ describe('InvitesService.accept — TOCTOU 回歸（單次使用保證）', () =
         { provide: PrismaService, useValue: prisma },
         { provide: AuditService, useValue: { record: jest.fn().mockResolvedValue(undefined) } },
         CompanyService,
+        ...realtimeStubs(),
       ],
     }).compile();
     service = module.get(InvitesService);

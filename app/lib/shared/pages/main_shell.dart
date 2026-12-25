@@ -8,6 +8,7 @@ import '../../features/chat/state/desktop_notifier.dart';
 import '../../features/chat/state/reading.dart';
 import '../../features/search/presentation/widgets/command_palette.dart';
 import '../../features/shortcuts/presentation/widgets/shortcuts_cheatsheet.dart';
+import '../../features/workspace/providers/workspace_provider.dart';
 import '../navigation/nav_items.dart';
 import '../widgets/count_badge.dart';
 import '../widgets/oidea_sidebar.dart';
@@ -29,6 +30,7 @@ class MainShell extends ConsumerWidget {
     // 不管人在哪一頁，聊天的桌面通知與已讀都照常運作。
     ref.watch(desktopNotifierProvider);
     ref.watch(readMarkerProvider);
+    ref.watch(workspaceRemovalProvider);
 
     final width = MediaQuery.sizeOf(context).width;
     final isCompact = width < _mobileBreakpoint;

@@ -144,12 +144,11 @@ export class ChannelsService {
   }
 
   async leave(userId: string, channelId: string): Promise<{ ok: true }> {
-    const wasMember = await this.prisma.$transaction(async (tx) => {
+    const dropped = await this.prisma.$transaction(async (tx) => {
       const { channel, member } = await this.lockForChanging(tx, userId, channelId, { notDefault: true });
-      if (member) await this.dropMember(tx, channel, userId);
-      return member !== null;
+      return member ? this.dropMember(tx, channel, userId) : null;
     }, LOCKED_TX_OPTIONS);
-    if (wasMember) await this.announceLeft(channelId, userId, 'left');
+    if (dropped) await this.announceLeft(channelId, userId, 'left', dropped.promoted);
     return { ok: true };
   }
 
@@ -163,15 +162,43 @@ export class ChannelsService {
     return this.summaries.detail(userId, channelId);
   }
 
-  /** 移除別人。移除自己等於離開，之後不一定還看得到這個頻道，所以跟離開一樣只回 `ok`。 */
-  async removeMember(userId: string, channelId: string, targetId: string): Promise<ChannelDetail | { ok: true }> {
-    if (targetId === userId) return this.leave(userId, channelId);
-    const removed = await this.prisma.$transaction(async (tx) => {
+  /** 移除別人。移除自己等於離開（不必能管理），一樣回 `ChannelDetail`。 */
+  async removeMember(userId: string, channelId: string, targetId: string): Promise<ChannelDetail> {
+    if (targetId === userId) return this.removeSelf(userId, channelId);
+    const dropped = await this.prisma.$transaction(async (tx) => {
       const { channel } = await this.lockForManaging(tx, userId, channelId, { notDefault: true });
       return this.dropMember(tx, channel, targetId);
     }, LOCKED_TX_OPTIONS);
-    if (removed) await this.announceLeft(channelId, targetId, 'removed');
+    if (dropped.removed) await this.announceLeft(channelId, targetId, 'removed', dropped.promoted);
     return this.summaries.detail(userId, channelId);
+  }
+
+  /**
+   * 離開之後不一定還看得到這個頻道，所以回的是離開那一刻的樣子：
+   * 離開前先記下來，再把自己從裡面拿掉（接手管理的人也照實反映）。
+   */
+  private async removeSelf(userId: string, channelId: string): Promise<ChannelDetail> {
+    const before = await this.findOne(userId, channelId);
+    const dropped = await this.prisma.$transaction(async (tx) => {
+      const access = await this.lockForChanging(tx, userId, channelId, { notDefault: true });
+      return access.member ? { ...(await this.dropMember(tx, access.channel, userId)), access } : null;
+    }, LOCKED_TX_OPTIONS);
+    if (!dropped) return before;
+    await this.announceLeft(channelId, userId, 'left', dropped.promoted);
+    const members = before.members
+      .filter((m) => m.userId !== userId)
+      .map((m) => (m.userId === dropped.promoted ? { ...m, role: 'admin' as const } : m));
+    return {
+      ...before,
+      members,
+      memberCount: members.length,
+      _count: { members: members.length },
+      isMember: false,
+      myRole: null,
+      lastReadAt: null,
+      unreadCount: 0,
+      canManage: ChannelAccessService.canManage({ ...dropped.access, member: null }),
+    };
   }
 
   // ─────────── 內部 ───────────
@@ -229,18 +256,31 @@ export class ChannelsService {
     return access;
   }
 
-  /** 移出成員；沒有管理員就由最早加入的人接手，私人頻道沒人了就刪除。回傳原本在不在裡面。 */
-  private async dropMember(tx: Db, channel: ChannelAccess['channel'], userId: string): Promise<boolean> {
+  /**
+   * 移出成員；沒有管理員就由最早加入的人接手，私人頻道沒人了就刪除。
+   * 回傳原本在不在裡面，以及接手的人（commit 之後交給 `announceLeft`）。
+   */
+  private async dropMember(
+    tx: Db,
+    channel: ChannelAccess['channel'],
+    userId: string,
+  ): Promise<{ removed: boolean; promoted: string | null }> {
     const { count } = await tx.channelMember.deleteMany({ where: { channelId: channel.id, userId } });
-    const inhabited = await ensureChannelAdmin(tx, channel);
+    const { inhabited, promoted } = await ensureChannelAdmin(tx, channel);
     if (!inhabited && channel.type === 'private') await softDeleteChannel(tx, channel, this.clock.now());
-    return count > 0;
+    return { removed: count > 0, promoted };
   }
 
-  private async announceLeft(channelId: string, userId: string, reason: 'left' | 'removed'): Promise<void> {
+  private async announceLeft(
+    channelId: string,
+    userId: string,
+    reason: 'left' | 'removed',
+    promoted: string | null,
+  ): Promise<void> {
     this.realtime.evictFromChannel(userId, channelId);
     this.realtime.toUser(userId, 'channelRemoved', { channelId, reason });
     await this.summaries.announceUpdated(channelId);
+    await this.summaries.announcePromoted(channelId, promoted);
   }
 
   /** 唯一的管理員離職後，私人頻道會變成沒有人能管理：跟離開頻道時一樣，由最早加入的人接手。 */
@@ -255,10 +295,11 @@ export class ChannelsService {
       select: { id: true, workspaceId: true },
     });
     for (const channel of orphans) {
-      await this.prisma.$transaction(async (tx) => {
+      const { promoted } = await this.prisma.$transaction(async (tx) => {
         await lockChannels(tx, [channel.id]);
-        await ensureChannelAdmin(tx, channel);
+        return ensureChannelAdmin(tx, channel);
       }, LOCKED_TX_OPTIONS);
+      await this.summaries.announcePromoted(channel.id, promoted);
     }
   }
 

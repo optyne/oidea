@@ -1,5 +1,7 @@
 import { describePg, seedUser, seedWorkspace } from '../common/testing/pg';
+import { NotificationsService } from '../notifications/notifications.service';
 import { ChatHarness } from '../realtime/testing/chat-harness';
+import { MessageNotifier } from './message-notifier.service';
 
 /** 誰會因為一則訊息收到通知（規格 §4「提及的寫法」、§5.2「通知」）。 */
 describePg('提及與通知（真的 HTTP、socket 與 Postgres）', (prisma) => {
@@ -68,6 +70,20 @@ describePg('提及與通知（真的 HTTP、socket 與 Postgres）', (prisma) =>
     expect(await prisma.notification.count({ where: { userId: stranger } })).toBe(0);
   });
 
+  it('電子郵件地址不是提及：「寄到 bob@company.com」不會通知帳號叫 company 的人', async () => {
+    const { workspaceId: ws, users } = await seedWorkspace(prisma, ['ann', 'company']);
+    // 測試資料庫不清空：先把上一次留下的同名帳號讓開
+    await prisma.user.updateMany({ where: { username: 'company' }, data: { username: `company_${users.company}` } });
+    await prisma.user.update({ where: { id: users.company }, data: { username: 'company' } });
+    const channel = await chat.ok(users.ann, 'POST /channels', { workspaceId: ws, name: 'mail', memberIds: [users.company] });
+    await chat.send(users.ann, channel.id, '寄到 bob@company.com');
+    expect(await prisma.notification.count({ where: { userId: users.company } })).toBe(0);
+    expect(await prisma.mention.count({ where: { userId: users.company } })).toBe(0);
+    // 對照：真的提及照樣通知
+    await chat.send(users.ann, channel.id, '寄到 @company');
+    expect(await prisma.notification.count({ where: { userId: users.company } })).toBe(1);
+  });
+
   it('所有人 = 頻道目前的成員，不含自己；同一則提到好幾次也只有一則通知', async () => {
     const channel = await makeChannel('public', [u.bob, u.dan]);
     await chat.ok(u.dan, `POST /channels/${channel.id}/leave`);
@@ -134,6 +150,60 @@ describePg('提及與通知（真的 HTTP、socket 與 Postgres）', (prisma) =>
     await chat.ok(u.ann, `DELETE /messages/${message.id}`);
     expect(await inbox(u.bob, channel.id)).toEqual([]);
     expect(await inbox(u.cat, channel.id)).toEqual([]);
+  });
+
+  it('標成已讀（單則或全部）：其他分頁當下收到新的未讀數；沒有東西可標就不送', async () => {
+    const channel = await makeChannel();
+    await chat.ok(u.bob, 'POST /notifications/read-all');
+    await chat.send(u.ann, channel.id, `@[bob](${u.bob}) 一`);
+    await chat.send(u.ann, channel.id, `@[bob](${u.bob}) 二`);
+    const [{ id }] = await inbox(u.bob, channel.id);
+    const [tab, ann] = [await chat.connect(u.bob), await chat.connect(u.ann)];
+
+    await chat.ok(u.bob, `PUT /notifications/${id}/read`);
+    expect(await tab.waitFor('notificationsChanged')).toEqual({ unreadCount: 1 });
+    await tab.clear();
+    expect(await chat.ok(u.bob, 'POST /notifications/read-all')).toEqual({ count: 1 });
+    expect(await tab.waitFor('notificationsChanged')).toEqual({ unreadCount: 0 });
+    await tab.clear();
+    expect(await chat.ok(u.bob, 'POST /notifications/read-all')).toEqual({ count: 0 });
+    await tab.settle();
+    await ann.settle();
+    expect(tab.of('notificationsChanged')).toEqual([]);
+    expect(ann.of('notificationsChanged')).toEqual([]);
+  });
+
+  it('訊息刪除連帶刪掉通知：回報少了未讀通知的人（已讀的不算），未讀數才推得出去', async () => {
+    const channel = await makeChannel('private', [u.bob, u.cat]);
+    const message = await chat.send(u.ann, channel.id, `@[bob](${u.bob}) @[cat](${u.cat}) 請看`);
+    const [{ id }] = await inbox(u.cat, channel.id);
+    await chat.ok(u.cat, `PUT /notifications/${id}/read`);
+    const affected = await prisma.$transaction((tx) => chat.get(MessageNotifier).retract(tx, message));
+    expect(affected).toEqual([u.bob]);
+    expect(await inbox(u.bob, channel.id)).toEqual([]);
+    expect(await inbox(u.cat, channel.id)).toEqual([]);
+
+    const bob = await chat.connect(u.bob);
+    await chat.get(NotificationsService).pushUnreadCount(affected);
+    const { count } = await chat.ok(u.bob, 'GET /notifications/unread-count');
+    expect(await bob.waitFor('notificationsChanged')).toEqual({ unreadCount: count });
+  });
+
+  it('刪除訊息：被提到的人當下收到新的未讀數；通知已經讀過的人、沒被提到的人不會收到', async () => {
+    const channel = await makeChannel('private', [u.bob, u.cat, u.dan]);
+    for (const id of [u.bob, u.cat]) await chat.ok(id, 'POST /notifications/read-all');
+    const message = await chat.send(u.ann, channel.id, `@[bob](${u.bob}) @[cat](${u.cat}) 請看`);
+    await chat.ok(u.cat, 'POST /notifications/read-all');
+    const [bob, cat, dan] = [await chat.connect(u.bob), await chat.connect(u.cat), await chat.connect(u.dan)];
+    expect(await chat.ok(u.bob, 'GET /notifications/unread-count')).toEqual({ count: 1 });
+
+    await chat.ok(u.ann, `DELETE /messages/${message.id}`);
+    expect(await bob.waitFor('notificationsChanged')).toEqual({ unreadCount: 0 });
+    expect(await chat.ok(u.bob, 'GET /notifications/unread-count')).toEqual({ count: 0 });
+    await cat.settle();
+    await dan.settle();
+    expect(cat.of('notificationsChanged')).toEqual([]);
+    expect(dan.of('notificationsChanged')).toEqual([]);
   });
 
   it('通知只能看、標記自己的', async () => {

@@ -118,7 +118,7 @@ suite('Postgres integration (TEST_DATABASE_URL)', () => {
         { workspaceId, employeeNo: `S4-${tag}`, email: `pctx-${tag}@it.test`, fullName: `axxb-${tag}`, hireDate: new Date('2024-01-01') },
       ],
     });
-    const service = new EmployeeAdminService(prisma as any, clock as any, audit as any, {} as any, {} as any, {} as any, {} as any);
+    const service = new EmployeeAdminService(prisma as any, clock as any, audit as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
     const under = await service.list(workspaceId, { q: 'A_B' } as any);
     expect(under.items.map((i) => i.employeeNo)).toEqual([`S1-${tag}`]);
     const pct = await service.list(workspaceId, { q: `A%B-${tag}` } as any);

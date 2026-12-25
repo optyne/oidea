@@ -149,6 +149,16 @@ export class ChannelSummaryService {
     await this.announceUpdated(channelId);
   }
 
+  /**
+   * 這個人剛接手管理頻道（已經 commit）：`channelUpdated` 不帶角色，所以把他自己的摘要重送一次，
+   * 客戶端收到 `channelAdded` 會整筆換掉，管理按鈕不用等重連就出現。
+   */
+  async announcePromoted(channelId: string, userId: string | null): Promise<void> {
+    if (!userId || !this.realtime.isConnected(userId)) return;
+    const [summary] = await this.summarize(userId, [channelId]);
+    if (summary) this.realtime.toUser(userId, 'channelAdded', summary);
+  }
+
   /** 名稱、說明、主題或人數變了，告訴頻道裡的每個人。 */
   async announceUpdated(channelId: string): Promise<void> {
     const channel = await this.prisma.channel.findFirst({

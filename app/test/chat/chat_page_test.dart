@@ -95,6 +95,24 @@ void main() {
     });
   });
 
+  group('瀏覽頻道', () {
+    testWidgets('打開時重抓：別人剛建的看得到，剛刪的不見了', (tester) async {
+      final app = await runOidea(tester, server);
+      // 沒加入的公開頻道收不到新增、刪除的事件。
+      server.addChannel('lunch', name: '午餐團', members: {mingId});
+      server.channels.remove('sales');
+      await app.settle();
+      final calls = server.count('getChannels');
+
+      await app.tap(find.text('瀏覽頻道'));
+      expect(server.count('getChannels'), calls + 1);
+      final dialog = find.byType(Dialog);
+      expect(find.descendant(of: dialog, matching: find.text('#午餐團')), findsOneWidget);
+      expect(find.descendant(of: dialog, matching: find.text('#業務')), findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+    });
+  });
+
   group('換頻道', () {
     testWidgets('左邊的列表不重建，捲到的位置還在', (tester) async {
       for (var i = 1; i <= 40; i++) {
@@ -314,6 +332,33 @@ void main() {
       expect(app.location, '/chat/channel/design?thread=$parent');
       expect(isOnScreen(tester, '@陳我 看一下', thread('design', parent)), isTrue);
       expect(highlighted('@陳我 看一下'), findsOneWidget);
+    });
+
+    testWidgets('搜尋到私訊裡的訊息：看得出是跟誰的私訊', (tester) async {
+      server
+        ..addChannel('dm1', name: 'dm:1', type: 'dm', members: {meId, mingId})
+        ..seed('dm1', '報價單私下給你');
+      final app = await runOidea(tester, server);
+      await app.tap(find.text('搜尋'));
+      await app.settle();
+      await tester.enterText(find.widgetWithText(TextField, '搜尋訊息、任務、筆記、檔案'), '報價單');
+      await tester.pump(const Duration(milliseconds: 400));
+      await settleChat(tester);
+      expect(find.textContaining('私訊 · 王小明'), findsOneWidget);
+    });
+
+    testWidgets('搜尋到只剩自己的私訊：只寫「私訊」，不重複', (tester) async {
+      server
+        ..addChannel('dm0', name: 'dm:0', type: 'dm', members: {meId})
+        ..seed('dm0', '報價單備忘', from: meId);
+      final app = await runOidea(tester, server);
+      await app.tap(find.text('搜尋'));
+      await app.settle();
+      await tester.enterText(find.widgetWithText(TextField, '搜尋訊息、任務、筆記、檔案'), '報價單');
+      await tester.pump(const Duration(milliseconds: 400));
+      await settleChat(tester);
+      expect(find.textContaining('私訊 · 私訊'), findsNothing);
+      expect(find.textContaining(RegExp(r'^私訊 · ')), findsOneWidget, reason: '「私訊 · 時間」');
     });
 
     testWidgets('從全站搜尋到訊息', (tester) async {

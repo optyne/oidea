@@ -52,10 +52,20 @@ export class MessageNotifier {
     );
   }
 
-  /** 刪除：通知裡有內容預覽，跟訊息一起消失。 */
-  async retract(tx: Db, message: Pick<Message, 'id' | 'channelId' | 'parentId'>): Promise<void> {
+  /**
+   * 刪除：通知裡有內容預覽，跟訊息一起消失。
+   * 回傳因此少了未讀通知的人；commit 之後交給 `NotificationsService.pushUnreadCount`，鈴鐺數字才會跟著降。
+   */
+  async retract(tx: Db, message: Pick<Message, 'id' | 'channelId' | 'parentId'>): Promise<string[]> {
     const { all } = await this.notifiedAbout(tx, message);
-    await tx.notification.deleteMany({ where: { userId: { in: all }, link: linkTo(message) } });
+    const where = { userId: { in: all }, link: linkTo(message) };
+    const unread = await tx.notification.findMany({
+      where: { ...where, read: false },
+      distinct: ['userId'],
+      select: { userId: true },
+    });
+    await tx.notification.deleteMany({ where });
+    return unread.map((n) => n.userId);
   }
 
   private async mentionedIn(tx: Db, channel: Channel, message: Message): Promise<string[]> {

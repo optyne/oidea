@@ -4,6 +4,7 @@ import { describePg, seedUser, seedWorkspace } from '../common/testing/pg';
 import { SearchModule } from '../search/search.module';
 import { FilesModule } from './files.module';
 import { FilesService } from './files.service';
+import { UnsentUploadsSweeper } from './unsent-uploads.sweeper';
 import { fileNameOf, FilesApp, startFilesApp, TEST_MAX_BYTES } from './testing/files-app';
 
 const DTO_KEYS = [
@@ -82,10 +83,9 @@ describePg('檔案', (prisma) => {
       await prisma.channel.update({ where: { id: channels.gone }, data: { deletedAt: new Date() } });
       await put('deleted', u.amy);
       expect((await app.call(u.amy, 'DELETE', `/files/${files.deleted}`)).status).toBe(200);
-      // 白板現在的呼叫方式：系統產生的縮圖
-      const thumbnail = { originalname: `${tag} internal.png`, mimetype: 'image/png', size: 1, buffer: Buffer.from('x') };
-      files.internal = (await app.app.get(FilesService).upload(u.amy, ws, thumbnail as Express.Multer.File)).id;
-      await prisma.file.update({ where: { id: files.internal }, data: { folderPath: `${tag}-internal` } });
+      // 以前白板的縮圖是一筆 internal 的檔案；現在不再產生，但舊資料還在
+      files.internal = (await add(u.amy, { folderPath: `${tag}-internal` }, { name: `${tag} internal.png` })).id;
+      await prisma.file.update({ where: { id: files.internal }, data: { internal: true } });
       // 離職：頻道成員的列還在，但已經不是工作空間成員
       await prisma.workspaceMember.delete({ where: { workspaceId_userId: { workspaceId: ws, userId: u.leaver } } });
     });
@@ -205,6 +205,24 @@ describePg('檔案', (prisma) => {
         expect([path, (await app.call(null, method, path)).status]).toEqual([path, 401]);
       }
       expect((await app.upload(null, { workspaceId: ws }, { name: 'a.txt' })).status).toBe(401);
+    });
+
+    it('別的功能引用檔案（資料庫的檔案欄位）也是同一條規則：看不到的檔案不能引用，也問不出它存不存在', async () => {
+      const service = app.app.get(FilesService);
+      const check = (who: keyof typeof u, names: Array<keyof typeof files>) =>
+        service.assertVisible(u[who], ws, names.map((name) => files[name])).then(
+          () => 'ok',
+          (err) => err.getStatus(),
+        );
+      expect(await check('carl', ['library', 'pub', 'library'])).toBe('ok');
+      expect(await check('amy', ['library', 'pub', 'priv', 'dm', 'leavers'])).toBe('ok');
+      for (const name of ['priv', 'dm', 'leavers', 'gone', 'internal', 'deleted'] as const) {
+        expect([name, await check('carl', ['library', name])]).toEqual([name, 400]);
+      }
+      expect(await check('amy', ['gone'])).toBe(400);
+      expect(await service.assertVisible(u.carl, ws, [randomUUID()]).catch((err) => err.getStatus())).toBe(400);
+      expect(await service.assertVisible(u.carl, ws, [])).toBeUndefined();
+      expect(await check('outsider', ['library'])).toBe(403);
     });
 
     it('不存在的檔案 404', async () => {
@@ -357,6 +375,63 @@ describePg('檔案', (prisma) => {
       expect(remove).toHaveBeenCalled();
       expect((await app.call(null, 'GET', file.url)).status).toBe(404);
       remove.mockRestore();
+    });
+  });
+
+  describe('沒送出的聊天附件', () => {
+    const HOUR = 3600_000;
+
+    it('上傳到頻道超過 24 小時還沒附到訊息上：收掉，檔案庫、單筆、網址、物件都沒有了；其他檔案不動', async () => {
+      const word = `${tag}-unsent`;
+      const now = new Date();
+      const aged = async (query: Record<string, string>, hours: number, data: Record<string, unknown> = {}) => {
+        const file = await add(u.amy, query, { name: `${word} ${Object.keys(data)[0] ?? ''}${hours}.txt` });
+        await prisma.file.update({
+          where: { id: file.id },
+          data: { createdAt: new Date(now.getTime() - hours * HOUR), ...data },
+        });
+        return file;
+      };
+      const message = await prisma.message.create({
+        data: { channelId: channels.priv, senderId: u.amy, type: 'file' },
+      });
+      const unsent = await aged({ channelId: channels.priv }, 25);
+      const kept = {
+        還不到一天: await aged({ channelId: channels.priv }, 23),
+        已經附在訊息上: await aged({ channelId: channels.priv }, 25, { messageId: message.id }),
+        直接傳進檔案庫: await aged({}, 25),
+        整理進資料夾: await aged({ channelId: channels.priv }, 25, { folderPath: word }),
+      };
+      const listed = async () =>
+        (await app.call(u.bob, 'GET', `/files/workspace/${ws}/browse?search=${word}`)).body.items.map((f: any) => f.id);
+      expect(await listed()).toContain(unsent.id);
+
+      expect(await app.app.get(FilesService).sweepUnsentUploads(now)).toBeGreaterThanOrEqual(1);
+
+      expect((await rowOf(unsent.id)).deletedAt).toEqual(now);
+      expect(app.storage.objects.has(`${ws}/${unsent.id}`)).toBe(false);
+      expect((await app.call(u.amy, 'GET', `/files/${unsent.id}`)).status).toBe(404);
+      expect((await app.call(null, 'GET', unsent.url)).status).toBe(404);
+      expect((await listed()).sort()).toEqual(Object.values(kept).map((f) => f.id).sort());
+      for (const [label, file] of Object.entries(kept)) {
+        expect([label, (await rowOf(file.id)).deletedAt]).toEqual([label, null]);
+        expect([label, app.storage.objects.has(`${ws}/${file.id}`)]).toEqual([label, true]);
+      }
+      // 再跑一次不會重複處理
+      const again = new Date(now.getTime() + 1000);
+      await app.app.get(FilesService).sweepUnsentUploads(again);
+      expect((await rowOf(unsent.id)).deletedAt).toEqual(now);
+    });
+
+    it('排程每小時呼叫一次；清理出錯不會讓排程掛掉', async () => {
+      const service = app.app.get(FilesService);
+      const sweep = jest.spyOn(service, 'sweepUnsentUploads').mockRejectedValueOnce(new Error('db down'));
+      try {
+        await expect(app.app.get(UnsentUploadsSweeper).tick()).resolves.toBeUndefined();
+        expect(sweep).toHaveBeenCalledWith(expect.any(Date));
+      } finally {
+        sweep.mockRestore();
+      }
     });
   });
 

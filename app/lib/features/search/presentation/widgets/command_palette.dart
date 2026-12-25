@@ -67,7 +67,13 @@ List<_Hit> _readHits(Map<String, dynamic> response) {
       color: const Color(0xFF2563EB),
       title: text(m['senderName']) ?? '訊息',
       source: [
-        m['channelType'] == 'dm' ? '私訊' : '#$channel',
+        // 私訊裡沒有其他叫得出名字的人時，後端的 channelName 就是「私訊」兩個字。
+        if (m['channelType'] != 'dm')
+          '#$channel'
+        else if (channel.isEmpty || channel == '私訊')
+          '私訊'
+        else
+          '私訊 · $channel',
         if (time != null) formatDayAndTime(time),
       ].join(' · '),
       snippet: plainMentions(text(m['snippet']) ?? ''),

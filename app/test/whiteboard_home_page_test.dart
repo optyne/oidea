@@ -41,6 +41,32 @@ void main() {
     expect(app.canvas.last('init')['pageId'], 'p-1');
   });
 
+  group('縮圖的簽章網址過期了載不出來', () {
+    // 測試環境沒有網路，縮圖一律載入失敗。
+    String shown(WidgetTester tester) => (tester.widget<Image>(find.byType(Image)).image as NetworkImage).url;
+
+    testWidgets('重抓一次清單換新的網址；新網址載不出來（沒過期）不再抓', (tester) async {
+      final api = _FreshOnRefetch(boards: [
+        boardJson('b-1', title: '產品流程', thumbnailUrl: '/whiteboard/b-1/pages/p-1/thumbnail?exp=2&sig=old'),
+      ]);
+      await BoardApp(api: api).pump(tester);
+      await tester.pumpAndSettle();
+      expect(api.listed, 2);
+      expect(shown(tester), endsWith('exp=4102444800&sig=new'));
+      expect(find.text('產品流程'), findsOneWidget);
+    });
+
+    testWidgets('重抓回來還是同一個過期的網址：只抓那一次', (tester) async {
+      final api = FakeBoardApi(boards: [
+        boardJson('b-1', title: '產品流程', thumbnailUrl: '/whiteboard/b-1/pages/p-1/thumbnail?exp=3&sig=stale'),
+      ]);
+      await BoardApp(api: api).pump(tester);
+      await tester.pumpAndSettle();
+      expect(api.listed, 2);
+      expect(shown(tester), endsWith('sig=stale'));
+    });
+  });
+
   testWidgets('還沒有白板：有引導，按了就建一個並直接進畫布；沒填名稱也可以', (tester) async {
     final api = FakeBoardApi();
     final app = BoardApp(api: api);
@@ -135,4 +161,16 @@ void main() {
     expect(label(DateTime(2025, 12, 31)), '2025 年 12 月 31 日');
     expect(boardTimeLabel(DateTime(2026, 3, 4), DateTime(2026, 12, 25)), '3 月 4 日');
   });
+}
+
+/// 第一次給的縮圖網址已經過期，之後給新的。
+class _FreshOnRefetch extends FakeBoardApi {
+  _FreshOnRefetch({super.boards});
+
+  @override
+  Future<List<dynamic>> getWhiteboards(String workspaceId) async {
+    final result = await super.getWhiteboards(workspaceId);
+    boards.single['thumbnailUrl'] = '/whiteboard/b-1/pages/p-1/thumbnail?exp=4102444800&sig=new';
+    return result;
+  }
 }
